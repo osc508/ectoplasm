@@ -80,6 +80,9 @@ extension Ghostty {
         // Cancellable for the debounced accessibility selection-change post.
         private var accessibilitySelectionCancellable: AnyCancellable?
 
+        // Cancellable for the throttled accessibility text and cursor posts.
+        private var accessibilityTextCancellable: AnyCancellable?
+
         // Whether the pointer should be visible or not
         @Published private(set) var pointerStyle: CursorStyle = .horizontalText
 
@@ -235,6 +238,10 @@ extension Ghostty {
             }
         ))
 
+        // What accessibility clients read, and what they were last told about.
+        private(set) var cachedAccessibilityText: CachedValue<AccessibilityText>
+        private var notifiedAccessibilityText = AccessibilityText()
+
         /// Event monitor (see individual events for why)
         private var eventMonitor: Any?
 
@@ -256,6 +263,7 @@ extension Ghostty {
             // fix at some point.
             self.cachedScreenContents = .init(duration: .milliseconds(500)) { "" }
             self.cachedVisibleContents = self.cachedScreenContents
+            self.cachedAccessibilityText = .init(duration: .milliseconds(500)) { .init() }
 
             // Initialize with some default frame size. The important thing is that this
             // is non-zero so that our layer bounds are non-zero so that our renderer
@@ -304,6 +312,11 @@ extension Ghostty {
                 return String(cString: text.text)
             }
 
+            cachedAccessibilityText = .init(duration: .milliseconds(500)) { [weak self] in
+                guard let surface = self?.surface else { return .init() }
+                return AccessibilityText(surface: surface) ?? .init()
+            }
+
             // Set a timer to show the ghost emoji after 500ms if no title is set
             titleFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 if let self = self, self.title.isEmpty {
@@ -332,7 +345,23 @@ extension Ghostty {
                 .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
                 .sink { [weak self] in
                     guard let self else { return }
+                    self.cachedAccessibilityText.expire()
                     NSAccessibility.post(element: self, notification: .selectedTextChanged)
+                }
+
+            // A program can draw many frames a second. Throttle so that screen
+            // readers only hear about the latest one.
+            accessibilityTextCancellable = NotificationCenter.default
+                .publisher(for: .ghosttyAccessibilityDidChange)
+                .filter { [weak self] notification in
+                    guard let self else { return false }
+                    return notification.object as AnyObject? === self
+                }
+                // As above, don't let throttle retain the surface.
+                .map { _ in }
+                .throttle(for: .milliseconds(50), scheduler: DispatchQueue.main, latest: true)
+                .sink { [weak self] in
+                    self?.postAccessibilityTextChanges()
                 }
 
             // Before we initialize the surface we want to register our notifications
@@ -2380,14 +2409,15 @@ extension Ghostty.SurfaceView {
         return "Terminal content area"
     }
 
+    /// The visible text, with one line per row.
     override func accessibilityValue() -> Any? {
-        return semanticTree.replacesText ? nil : accessibilityContents
+        return semanticTree.replacesText ? nil : accessibilityText.text
     }
 
     /// The text of the terminal. If the program describes its interface instead, its
     /// elements have the text, and reading it here too would say everything twice.
-    private var accessibilityContents: String {
-        return semanticTree.replacesText ? "" : cachedScreenContents.get()
+    private var accessibilityText: Ghostty.AccessibilityText {
+        return semanticTree.replacesText ? .init() : cachedAccessibilityText.get()
     }
 
     override func accessibilityChildren() -> [Any]? {
@@ -2405,11 +2435,23 @@ extension Ghostty.SurfaceView {
         return semanticTree.hitTest(point) ?? super.accessibilityHitTest(point)
     }
 
-    /// Returns the range of text that is currently selected in the terminal.
-    /// This allows VoiceOver and other assistive technologies to understand
-    /// what text the user has selected.
+    /// Returns the range of text that is currently selected in the terminal, or
+    /// an empty range at the cursor when nothing is. Screen readers read the
+    /// line the cursor moves to, so this has to follow the cursor even when it
+    /// is hidden.
     override func accessibilitySelectedTextRange() -> NSRange {
-        return semanticTree.replacesText ? NSRange(location: 0, length: 0) : selectedRange()
+        return accessibilityText.selectedRange
+    }
+
+    /// Only the running program can move its cursor, so this does nothing. It
+    /// has to exist because VoiceOver only reads the line that the cursor moves
+    /// to if the range is settable, and otherwise just the character.
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {}
+
+    /// The line that the cursor is on.
+    override func accessibilityInsertionPointLineNumber() -> Int {
+        let content = accessibilityText
+        return content.line(at: content.cursor)
     }
 
     /// Returns the currently selected text as a string.
@@ -2426,34 +2468,33 @@ extension Ghostty.SurfaceView {
         return str.isEmpty ? nil : str
     }
 
-    /// Returns the number of characters in the terminal content.
-    /// This helps assistive technologies understand the size of the content.
+    /// Returns the number of characters in the terminal content, in UTF-16 code
+    /// units like all the ranges here.
     override func accessibilityNumberOfCharacters() -> Int {
-        let content = accessibilityContents
-        return content.count
+        return accessibilityText.text.length
     }
 
-    /// Returns the visible character range for the terminal.
-    /// For terminals, we typically show all content as visible.
+    /// Returns the visible character range for the terminal, which is all of it
+    /// since we only expose the visible text.
     override func accessibilityVisibleCharacterRange() -> NSRange {
-        let content = accessibilityContents
-        return NSRange(location: 0, length: content.count)
+        return NSRange(location: 0, length: accessibilityNumberOfCharacters())
     }
 
     /// Returns the line number for a given character index.
     /// This helps assistive technologies navigate by line.
     override func accessibilityLine(for index: Int) -> Int {
-        let content = accessibilityContents
-        let substring = String(content.prefix(index))
-        return substring.components(separatedBy: .newlines).count - 1
+        return accessibilityText.line(at: index)
+    }
+
+    /// Returns the range of characters on a line, without its newline.
+    override func accessibilityRange(forLine line: Int) -> NSRange {
+        return accessibilityText.range(ofLine: line)
     }
 
     /// Returns a substring for the given range.
     /// This allows assistive technologies to read specific portions of the content.
     override func accessibilityString(for range: NSRange) -> String? {
-        let content = accessibilityContents
-        guard let swiftRange = Range(range, in: content) else { return nil }
-        return String(content[swiftRange])
+        return accessibilityText.string(in: range)
     }
 
     /// Returns an attributed string for the given range.
@@ -2479,6 +2520,124 @@ extension Ghostty.SurfaceView {
         return NSAttributedString(string: plainString, attributes: attributes)
     }
 
+    /// Tells assistive technologies what changed since the last call.
+    private func postAccessibilityTextChanges() {
+        // The program's own elements say what changed. Once they're gone, the
+        // text counts as new, so that the line with the cursor is read.
+        guard !semanticTree.replacesText else {
+            notifiedAccessibilityText = .init()
+            return
+        }
+
+        cachedAccessibilityText.expire()
+        let old = notifiedAccessibilityText
+        let new = cachedAccessibilityText.get()
+        notifiedAccessibilityText = new
+
+        // VoiceOver would read the character after the cursor instead, which is
+        // most often a space.
+        if let deleted = new.deletedText(since: old) {
+            NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+                .announcement: deleted,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+            return
+        }
+
+        // Programs can also scroll their content under a cursor that stays where
+        // it is, which is a move to another line for whoever is listening.
+        let moved = new.selectedRange != old.selectedRange || new.cursorLine != old.cursorLine
+
+        // VoiceOver says nothing about a move without the first of these, even
+        // if the text is the same.
+        if moved || new.text != old.text {
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+        if moved {
+            NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        }
+    }
+}
+
+extension Ghostty {
+    /// The visible text of a surface as assistive technologies read it. All
+    /// offsets are in UTF-16 code units.
+    struct AccessibilityText {
+        /// One line per row of the terminal.
+        var text: NSString = ""
+
+        var cursor: Int = 0
+
+        /// The selection, or an empty range at the cursor.
+        var selectedRange = NSRange(location: 0, length: 0)
+
+        var cursorLine: String? { string(in: range(ofLine: line(at: cursor))) }
+
+        func line(at index: Int) -> Int {
+            var line = 0
+            for i in 0..<min(max(index, 0), text.length) where text.character(at: i) == 0x0A { line += 1 }
+            return line
+        }
+
+        func range(ofLine line: Int) -> NSRange {
+            var current = 0
+            var start = 0
+            for i in 0..<text.length where text.character(at: i) == 0x0A {
+                if current == line { return NSRange(location: start, length: i - start) }
+                current += 1
+                start = i + 1
+            }
+            guard current == line else { return NSRange(location: NSNotFound, length: 0) }
+            return NSRange(location: start, length: text.length - start)
+        }
+
+        /// The text that was deleted before the cursor, if that's all that
+        /// happened to the cursor's line since the given text.
+        func deletedText(since old: Self) -> String? {
+            let number = line(at: cursor)
+            guard number == old.line(at: old.cursor),
+                  let oldLine = old.cursorLine as NSString?, let newLine = cursorLine as NSString? else { return nil }
+            let start = cursor - range(ofLine: number).location
+            let end = old.cursor - old.range(ofLine: number).location
+            guard start < end, end <= oldLine.length else { return nil }
+
+            // Programs may erase with spaces, so those at the end don't count.
+            func trimmed(_ string: String) -> String {
+                String(string.reversed().drop(while: { $0 == " " }).reversed())
+            }
+            let deleted = oldLine.substring(with: NSRange(location: start, length: end - start))
+            let expected = oldLine.replacingCharacters(in: NSRange(location: start, length: end - start), with: "")
+            // The line only stays the same if the cursor just moved over spaces.
+            guard !trimmed(deleted).isEmpty, trimmed(newLine as String) == trimmed(expected) else { return nil }
+            return deleted
+        }
+
+        func string(in range: NSRange) -> String? {
+            guard range.location != NSNotFound, range.location >= 0, range.location <= text.length else { return nil }
+            let length = min(range.length, text.length - range.location)
+            return text.substring(with: NSRange(location: range.location, length: length))
+        }
+    }
+}
+
+extension Ghostty.AccessibilityText {
+    init?(surface: ghostty_surface_t) {
+        var raw = ghostty_accessibility_text_s()
+        guard ghostty_surface_read_accessibility_text(surface, &raw) else { return nil }
+        defer { ghostty_surface_free_accessibility_text(surface, &raw) }
+        self.init(text: String(cString: raw.text), cursor: raw.cursor, selection: raw.selection_start..<raw.selection_end)
+    }
+
+    /// Takes offsets in bytes of UTF-8, as the core gives them.
+    init(text: String, cursor: UInt, selection: Range<UInt>) {
+        func utf16(_ byte: UInt) -> Int {
+            text.utf16.distance(from: text.startIndex, to: text.utf8.index(text.startIndex, offsetBy: Int(byte)))
+        }
+        self.text = text as NSString
+        self.cursor = utf16(cursor)
+        let start = utf16(selection.lowerBound)
+        self.selectedRange = NSRange(location: start, length: utf16(selection.upperBound) - start)
+    }
 }
 
 /// Caches a value for some period of time, evicting it automatically when that time expires.
@@ -2529,10 +2688,12 @@ class CachedValue<T> {
         return result
     }
 
-    private func expire() {
+    /// Drops the value early, for when it's known to have changed.
+    func expire() {
         lock.lock()
         defer { lock.unlock() }
 
+        expiryTask?.cancel()
         value = nil
         expiryTask = nil
     }

@@ -151,6 +151,10 @@ pub const Message = union(enum) {
     /// The scrollbar state changed for the surface.
     scrollbar: terminal.Scrollbar,
 
+    /// A frame changed the screen or the cursor. Only sent once an
+    /// accessibility client has read the surface.
+    accessibility_changed,
+
     /// Search progress update
     search_total: ?usize,
 

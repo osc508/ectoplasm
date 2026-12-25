@@ -471,6 +471,17 @@ typedef struct {
   uintptr_t text_len;
 } ghostty_text_s;
 
+// The visible text as accessibility clients read it, one line per row. The
+// cursor and the selection are offsets in bytes. Without a selection in the
+// visible text, both ends of the selection are at the cursor.
+typedef struct {
+  const char* GHOSTTY_NULL_UNSPECIFIED text;
+  uintptr_t text_len;
+  uintptr_t cursor;
+  uintptr_t selection_start;
+  uintptr_t selection_end;
+} ghostty_accessibility_text_s;
+
 typedef enum {
   GHOSTTY_POINT_ACTIVE,
   GHOSTTY_POINT_VIEWPORT,
@@ -1024,6 +1035,7 @@ typedef enum {
   GHOSTTY_ACTION_CLOSE_WINDOW,
   GHOSTTY_ACTION_RING_BELL,
   GHOSTTY_ACTION_SELECTION_CHANGED,
+  GHOSTTY_ACTION_ACCESSIBILITY_CHANGED,
   GHOSTTY_ACTION_UNDO,
   GHOSTTY_ACTION_REDO,
   GHOSTTY_ACTION_CHECK_FOR_UPDATES,
@@ -1274,6 +1286,10 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
                                               ghostty_selection_s,
                                               ghostty_text_s*);
 GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+GHOSTTY_API bool ghostty_surface_read_accessibility_text(ghostty_surface_t,
+                                                             ghostty_accessibility_text_s*);
+GHOSTTY_API void ghostty_surface_free_accessibility_text(ghostty_surface_t,
+                                                             ghostty_accessibility_text_s*);
 
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);

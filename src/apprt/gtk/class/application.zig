@@ -789,6 +789,9 @@ pub const Application = extern struct {
 
             .semantic_tree_changed => Action.semanticTreeChanged(target),
 
+            // GTK checks for changes itself, when it paints a frame.
+            .accessibility_changed => {},
+
             .scrollbar => Action.scrollbar(target, value),
 
             .set_title => Action.setTitle(target, value),

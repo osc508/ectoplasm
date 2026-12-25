@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const assert = @import("../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const objc = @import("objc");
+const a11y = @import("../a11y/main.zig");
 const apprt = @import("../apprt.zig");
 const font = @import("../font/main.zig");
 const global = @import("../global.zig");
@@ -16,6 +17,7 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
+const unicode = @import("../unicode/main.zig");
 const CoreApp = @import("../App.zig");
 const CoreInspector = @import("../inspector/main.zig").Inspector;
 const CoreSurface = @import("../Surface.zig");
@@ -1747,6 +1749,15 @@ pub const CAPI = struct {
         }
     };
 
+    // ghostty_accessibility_text_s
+    const AccessibilityText = extern struct {
+        text: ?[*:0]const u8,
+        text_len: usize,
+        cursor: usize,
+        selection_start: usize,
+        selection_end: usize,
+    };
+
     // ghostty_point_s
     const Point = extern struct {
         tag: Tag,
@@ -2115,6 +2126,52 @@ pub const CAPI = struct {
 
     export fn ghostty_surface_free_text(_: *Surface, ptr: *Text) void {
         ptr.deinit();
+    }
+
+    /// Read the visible text, the cursor and the selection for
+    /// accessibility clients. From the first call on, the surface sends
+    /// the `accessibility_changed` action when they may have changed.
+    export fn ghostty_surface_read_accessibility_text(
+        surface: *Surface,
+        result: *AccessibilityText,
+    ) bool {
+        const alloc = global.alloc();
+        var snap: a11y.text.Snapshot = .{};
+        defer snap.deinit(alloc);
+
+        const selection = read: {
+            const state = &surface.core_surface.renderer_state;
+            state.mutex.lockUncancelable(global.io());
+            defer state.mutex.unlock(global.io());
+            state.accessibility_active = true;
+
+            const screen = state.terminal.screens.active;
+            a11y.text.build(alloc, &snap, screen) catch |err| {
+                log.warn("error reading accessibility text err={}", .{err});
+                return false;
+            };
+            break :read a11y.text.selectionOffsets(&snap, screen);
+        } orelse .{ snap.caret, snap.caret };
+
+        const text = alloc.dupeSentinel(u8, snap.text.items, 0) catch |err| {
+            log.warn("error reading accessibility text err={}", .{err});
+            return false;
+        };
+        result.* = .{
+            .text = text.ptr,
+            .text_len = text.len,
+            .cursor = unicode.utf8.cpToByte(text, snap.caret),
+            .selection_start = unicode.utf8.cpToByte(text, selection[0]),
+            .selection_end = unicode.utf8.cpToByte(text, selection[1]),
+        };
+        return true;
+    }
+
+    export fn ghostty_surface_free_accessibility_text(
+        _: *Surface,
+        ptr: *AccessibilityText,
+    ) void {
+        if (ptr.text) |text| global.alloc().free(text[0..ptr.text_len :0]);
     }
 
     /// Tell the surface that it needs to schedule a render

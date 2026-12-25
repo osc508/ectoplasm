@@ -729,6 +729,9 @@ extension Ghostty {
             case GHOSTTY_ACTION_SEMANTIC_TREE_CHANGED:
                 semanticTreeChanged(app, target: target)
 
+            case GHOSTTY_ACTION_ACCESSIBILITY_CHANGED:
+                accessibilityChanged(app, target: target)
+
             case GHOSTTY_ACTION_READONLY:
                 setReadonly(app, target: target, v: action.action.readonly)
 
@@ -1240,6 +1243,27 @@ extension Ghostty {
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 surfaceView.semanticTree.changed()
+
+            default:
+                assertionFailure()
+            }
+        }
+
+        private static func accessibilityChanged(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s) {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                Ghostty.logger.warning("accessibility changed does nothing with an app target")
+                return
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return }
+                guard let surfaceView = self.surfaceView(from: surface) else { return }
+                NotificationCenter.default.post(
+                    name: .ghosttyAccessibilityDidChange,
+                    object: surfaceView
+                )
 
             default:
                 assertionFailure()

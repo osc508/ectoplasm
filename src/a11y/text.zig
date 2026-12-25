@@ -164,6 +164,42 @@ fn caretOffset(snap: *const Snapshot, screen: *const terminal.Screen) offsets.Co
     return cp;
 }
 
+/// The part of the selection that is in the viewport, as the offsets of
+/// its first codepoint and of the one after its last. Null when nothing in
+/// the viewport is selected. A rectangular selection gives everything from
+/// its first corner to its last, since there is only one range.
+pub fn selectionOffsets(
+    snap: *const Snapshot,
+    screen: *const terminal.Screen,
+) ?[2]offsets.CodepointOffset {
+    const sel = screen.selection orelse return null;
+    const pages = &screen.pages;
+    const text = snap.text.items;
+    const widths = snap.cellWidths();
+
+    // A pin above the viewport has no viewport point, one below it has a
+    // row past the end.
+    const br = (pages.pointFromPin(.viewport, sel.bottomRight(screen)) orelse return null).coord();
+    const start: offsets.CodepointOffset = start: {
+        const pt = pages.pointFromPin(.viewport, sel.topLeft(screen)) orelse break :start 0;
+        const tl = pt.coord();
+        if (tl.y >= pages.rows) return null;
+        break :start offsets.offsetAtGrid(text, widths, tl.y, tl.x);
+    };
+    if (br.y >= pages.rows) return .{ start, snap.widths.items.len };
+
+    // Step past the last character and the combining marks on it, unless
+    // the selection ends in the blank cells after the text of the row.
+    var end = offsets.offsetAtGrid(text, widths, br.y, br.x);
+    if (end < snap.widths.items.len and snap.widths.items[end] > 0) {
+        end += 1;
+        while (end < snap.widths.items.len and
+            snap.widths.items[end] == 0 and
+            text[unicode.utf8.cpToByte(text, end)] != '\n') end += 1;
+    }
+    return .{ start, @max(start, end) };
+}
+
 const testing = std.testing;
 
 fn testBuild(t: *terminal.Terminal, snap: *Snapshot) !void {
@@ -385,4 +421,41 @@ test "a11y text: rebuilding into a used snapshot replaces it" {
     try testBuild(&t, &snap);
 
     try testing.expectEqualStrings("2nd\n", snap.text.items);
+}
+
+test "a11y text: selection offsets" {
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    try t.printString("ab日e\u{0301}x");
+    t.carriageReturn();
+    try t.linefeed();
+    try t.printString("next");
+
+    const screen = t.screens.active;
+    var snap: Snapshot = .{};
+    defer snap.deinit(alloc);
+    try testBuild(&t, &snap);
+    try testing.expectEqual(null, selectionOffsets(&snap, screen));
+
+    const Case = struct { from: [2]u16, to: [2]u16, want: [2]usize };
+    for ([_]Case{
+        // b and the wide character, ending on its first column.
+        .{ .from = .{ 1, 0 }, .to = .{ 2, 0 }, .want = .{ 1, 3 } },
+        // The same, dragged from right to left.
+        .{ .from = .{ 2, 0 }, .to = .{ 1, 0 }, .want = .{ 1, 3 } },
+        // The combining accent goes with its letter.
+        .{ .from = .{ 4, 0 }, .to = .{ 4, 0 }, .want = .{ 3, 5 } },
+        // Blank cells after a row don't select its newline.
+        .{ .from = .{ 5, 0 }, .to = .{ 9, 0 }, .want = .{ 5, 6 } },
+        .{ .from = .{ 5, 0 }, .to = .{ 1, 1 }, .want = .{ 5, 9 } },
+    }) |case| {
+        try screen.select(.init(
+            screen.pages.pin(.{ .viewport = .{ .x = case.from[0], .y = case.from[1] } }).?,
+            screen.pages.pin(.{ .viewport = .{ .x = case.to[0], .y = case.to[1] } }).?,
+            false,
+        ));
+        try testing.expectEqual(case.want, selectionOffsets(&snap, screen).?);
+    }
 }

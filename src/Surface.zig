@@ -1157,6 +1157,14 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
 
         .scrollbar => |scrollbar| self.updateScrollbar(scrollbar),
 
+        .accessibility_changed => _ = self.rt_app.performAction(
+            .{ .surface = self },
+            .accessibility_changed,
+            {},
+        ) catch |err| {
+            log.warn("apprt failed accessibility_changed notification err={}", .{err});
+        },
+
         .present_surface => try self.presentSurface(),
 
         .password_input => |v| try self.passwordInput(v),

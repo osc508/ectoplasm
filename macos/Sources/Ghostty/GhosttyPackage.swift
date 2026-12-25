@@ -309,6 +309,9 @@ extension Notification.Name {
     /// The active selection changed
     static let ghosttySelectionDidChange = Notification.Name("com.mitchellh.ghostty.ghosttySelectionDidChange")
 
+    /// The text or the cursor that accessibility clients read may have changed
+    static let ghosttyAccessibilityDidChange = Notification.Name("com.mitchellh.ghostty.ghosttyAccessibilityDidChange")
+
     /// Readonly mode changed
     static let ghosttyDidChangeReadonly = Notification.Name("com.mitchellh.ghostty.didChangeReadonly")
     static let ReadonlyKey = ghosttyDidChangeReadonly.rawValue + ".readonly"
