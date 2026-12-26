@@ -187,6 +187,14 @@ fn refresh(self: *Presenter, surface: *Surface) !void {
     const snapshot = try core.semanticTreeSnapshot(tmp);
     const snap: ?*const Snapshot = if (snapshot) |*s| s else null;
 
+    // A tree that comes while the last one is kept is another program's. Its
+    // nodes can have the same ids, and a screen reader wouldn't notice that a
+    // new dialog has taken the place of the old one.
+    if (snap != null and self.end != null) {
+        if (self.root) |root| setHidden(root.as(gtk.Accessible), true);
+        self.dropAll(alloc);
+    }
+
     // What's there when a program appears isn't news.
     const first = self.root == null;
 
