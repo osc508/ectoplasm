@@ -298,6 +298,21 @@ struct SemanticTreeTests {
         #expect(try element(6).accessibilityDisclosedByRow() == nil)
     }
 
+    @Test func otherNodesCanDescribeAField() throws {
+        let nodes = { (fields: [String: Any]) in
+            [self.node(1, "group", ["children": [2, 3]]), self.node(2, "textbox", ["label": "Instructions", "value": ""].merging(fields) { $1 }),
+             self.node(3, "text", ["label": "Gate code or other information"])]
+        }
+        let read = { try self.element(2).accessibilityCustomContent.map(\.value) }
+        try show(nodes(["described_by": [3]]), focus: 2)
+        #expect(try read() == ["Gate code or other information"])
+        // Its own description comes first.
+        try show(nodes(["described_by": [3], "description": "Optional"]), focus: 2)
+        #expect(try read() == ["Optional"])
+        try show(nodes([:]), focus: 2)
+        #expect(try read() == [])
+    }
+
     @Test func dialogsAreIntroducedOnceWhenTheFocusMovesIn() throws {
         let nodes = { (role: String, fields: [String: Any]) in
             [self.node(1, "group", ["children": [2, 3]]), self.node(2, "button", ["label": "Delete"]),

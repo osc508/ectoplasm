@@ -515,6 +515,11 @@ class SemanticTreePresenter {
         node.label ?? texts(node.labelledBy)
     }
 
+    /// The text of the nodes that describe one that has no description of its own.
+    func descriptionFromOthers(of node: Ghostty.SemanticTree.Node) -> String? {
+        node.description == nil && !node.describedBy.isEmpty ? texts(node.describedBy) : nil
+    }
+
     /// What to say about a dialog when the focus moves into it. Browsers have
     /// VoiceOver say the same, in the same order.
     private func introduction(of dialog: Ghostty.SemanticTree.Node) -> String {

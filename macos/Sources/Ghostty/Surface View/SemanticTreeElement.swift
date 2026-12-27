@@ -89,7 +89,8 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     /// menus it reads neither at once, so there it's in the label.
     var accessibilityCustomContent: [AXCustomContent]! {
         get {
-            guard !node.isMenuItem, let description = node.description, !description.isEmpty else { return [] }
+            guard !node.isMenuItem, let description = node.description ?? presenter?.descriptionFromOthers(of: node),
+                  !description.isEmpty else { return [] }
             let content = AXCustomContent(label: "", value: description)
             content.importance = .high
             return [content]
