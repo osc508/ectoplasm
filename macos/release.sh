@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Makes the Mac downloads: Ectoplasm, and the fork of fzf to try in it. Both
 # are signed with a Developer ID and notarised by Apple, so that they open on
-# any Mac. They end up in macos/build/release.
+# any Mac. They end up in macos/build/download.
 #
 # Usage: macos/release.sh [--test | --publish]
 #   --test     sign for this Mac only, and don't send anything to Apple
@@ -22,7 +22,7 @@ identity=${IDENTITY:-"Developer ID Application: Henry Catalini Smith (VN3Q2R77A3
 profile=${PROFILE:-box-notary}
 fzf=${FZF:-../fzf-osc508}
 repo=osc508/ectoplasm
-out="$PWD/macos/build/release"
+out="$PWD/macos/build/download"
 app="$out/Ectoplasm.app"
 
 # What's signed has to be committed, and what's published has to be pushed too.
