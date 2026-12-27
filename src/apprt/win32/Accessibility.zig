@@ -94,6 +94,8 @@ node_text: NodeText = .{},
 tree_mutex: Lock = .{},
 /// The pane has a tree, so changes of the focus are told with it.
 has_tree: std.atomic.Value(bool) = .init(false),
+/// Whether the focus is on a text field of the program.
+in_text_field: std.atomic.Value(bool) = .init(false),
 /// The pane got the focus while it had a tree.
 gained_focus: std.atomic.Value(bool) = .init(false),
 
@@ -387,7 +389,10 @@ fn updateTree(self: *Accessibility, events: *SemanticTree.Events) !?u64 {
         input.snapshot = try core.semanticTreeSnapshot(arena.allocator());
         input.announcements = try core.takeSemanticTreeAnnouncements(events.arena.allocator());
     }
-    defer self.has_tree.store(self.tree.view != null, .release);
+    defer {
+        self.has_tree.store(self.tree.view != null, .release);
+        self.in_text_field.store(self.tree.focusTakesTyping(), .release);
+    }
     return try self.tree.update(arena, input, events);
 }
 
@@ -416,6 +421,22 @@ pub fn typed(self: *Accessibility, utf16: []const u16) void {
     self.info_mutex.lock();
     defer self.info_mutex.unlock();
     self.echo.typed(utf16, w32.GetTickCount64());
+}
+
+/// The lParam of the WM_CHAR messages of `showTyping`. A real one has a repeat
+/// count in the low word, which is never zero.
+pub const typing_lparam: isize = 0x0508_0000;
+
+/// Post the text of a key-down as WM_CHAR messages, which the pane ignores.
+/// NVDA echoes typing by watching for them, and there are none because the
+/// pane translates its keys itself. Only for text fields of a program with a
+/// tree: those say when they hold a password, and a prompt does not.
+pub fn showTyping(self: *Accessibility, hwnd: w32.HWND, utf16: []const u16) void {
+    if (!self.in_text_field.load(.acquire)) return;
+    for (utf16) |unit| {
+        if (unit < 0x20 or unit == 0x7F) continue;
+        _ = w32.PostMessageW(hwnd, w32.WM_CHAR, unit, typing_lparam);
+    }
 }
 
 /// Called on the renderer thread after each frame.

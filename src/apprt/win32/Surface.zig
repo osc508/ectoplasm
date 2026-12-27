@@ -4906,7 +4906,10 @@ fn expectKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) 
 /// posts one WM_CHAR per UTF-16 unit for exactly the keys that translate to
 /// text, control characters such as Enter and Tab included.
 fn setKeyText(self: *Surface, text: []const u16) void {
-    if (self.accessibility.load(.acquire)) |accessibility| accessibility.typed(text);
+    if (self.accessibility.load(.acquire)) |accessibility| {
+        accessibility.typed(text);
+        if (self.hwnd) |hwnd| accessibility.showTyping(hwnd, text);
+    }
     const len = @min(text.len, self.key_text.len);
     @memcpy(self.key_text[0..len], text[0..len]);
     self.key_text_units = @intCast(len);

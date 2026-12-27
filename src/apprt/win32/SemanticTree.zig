@@ -682,6 +682,11 @@ pub fn navigate(self: *const SemanticTree, from: Ref, direction: Direction) erro
     }
 }
 
+/// Whether the user types into the element with the focus.
+pub fn focusTakesTyping(self: *const SemanticTree) bool {
+    return isTextField(self.nodeOf(self.focus) catch return false);
+}
+
 fn find(self: *const SemanticTree, ref: Ref) error{Closed}!struct { *const View, *const View.Entry } {
     const view = if (self.view) |*view| view else return error.Closed;
     const entry = view.nodes.getPtr(ref.id) orelse return error.Closed;
@@ -1173,6 +1178,7 @@ test "semantic tree: status messages wait for the focus and for each other" {
     var t: TestTree = .{};
     defer t.deinit();
     try t.expect(test_menu, .{}, "structure\n3 focus_changed");
+    try testing.expect(!t.tree.focusTakesTyping());
     try t.expect(
         \\{"seq":2,"nodes":[
         \\{"id":2,"role":"listbox","label":"Fruit","active":4,"children":[3,4]},
@@ -1219,6 +1225,7 @@ test "semantic tree: a text field keeps the focus while the user moves through i
         \\2 focus_changed
     );
     // NVDA echoes typing in edit controls.
+    try testing.expect(t.tree.focusTakesTyping());
     try testing.expectEqual(ControlType.edit, (try t.infoOf(2)).control_type);
     try t.expect(
         \\{"seq":2,"nodes":[{"id":2,"role":"combobox","label":"Search","value":"a","active":4,"sel":{"anchor":1,"focus":1}}]}
