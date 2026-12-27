@@ -133,16 +133,34 @@ pub fn changed(self: *Presenter, surface: *Surface) void {
     self.refresh_source = glib.idleAddFull(glib.PRIORITY_DEFAULT, refreshCallback, surface, null);
 }
 
+/// Presents what is waiting now, so that a tree comes before the text it
+/// describes. The core may have it before we are told.
+pub fn flush(self: *Presenter, surface: *Surface) void {
+    if (self.refresh_source) |id| {
+        if (glib.Source.remove(id) == 0) log.warn("unable to remove the refresh source", .{});
+        self.refresh_source = null;
+    } else {
+        if (self.root != null) return;
+        const core = surface.core() orelse return;
+        if (!core.hasSemanticTree()) return;
+    }
+    self.present(surface);
+}
+
 fn refreshCallback(ud: ?*anyopaque) callconv(.c) c_int {
     const surface: *Surface = @ptrCast(@alignCast(ud orelse return 0));
     const self = surface.semanticTree();
     self.refresh_source = null;
+    self.present(surface);
+    return 0;
+}
+
+fn present(self: *Presenter, surface: *Surface) void {
     self.refresh(surface) catch |err| {
         // The nodes may be half linked, so start again from none.
         log.warn("unable to present the semantic tree err={}", .{err});
         self.dropAll(Application.default().allocator());
     };
-    return 0;
 }
 
 /// Refreshes again at a time from `glib.getMonotonicTime`.
