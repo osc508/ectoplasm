@@ -9,9 +9,11 @@
 .flatpak-builder/
 zig-cache/
 .zig-cache/
+.zig-cache-maintenance/
+.zig-cache.lock
 zig-pkg/
 zig-out/
-zig-pkg/
+/zig-out-composition*/
 build-cmake/
 CMakeCache.txt
 CMakeFiles/
@@ -30,5 +32,14 @@ glad.zip
 /ghostty.qcow2
 
 vgcore.*
+
+dist/windows/ghostty-windows-x64-*.zip
+dist/windows/*-setup.exe
+dist/windows/ghostwin-x64-*.zip
+dist/windows/SHA256SUMS.txt
+dist/windows/update.json
+
+# Claude Code session state (local only)
+.claude/
 
 /sprite_face_test*

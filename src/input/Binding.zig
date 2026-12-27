@@ -650,6 +650,18 @@ pub const Action = union(enum) {
     /// (`previous` and `next`).
     goto_split: SplitFocusDirection,
 
+    /// Swap the current split with the one in the specified direction
+    /// (`right`, `down`, `left` and `up`), or with the adjacent split in
+    /// the order of creation (`previous` and `next`). The layout and the
+    /// split sizes stay the same, and the moved split keeps the focus.
+    ///
+    /// This does nothing if there is no split in that direction.
+    ///
+    /// GhostWin only: upstream Ghostty does not have this action, and it is
+    /// implemented on Windows only. It may change or be removed if upstream
+    /// adds its own.
+    swap_split: SplitFocusDirection,
+
     /// Focus on either the previous window or the next one ('previous', 'next')
     goto_window: GotoWindow,
 
@@ -819,6 +831,15 @@ pub const Action = union(enum) {
     /// option.
     toggle_mouse_reporting,
 
+    /// Clear mouse tracking and encoding modes left behind by an application.
+    ///
+    /// This preserves the screen and scrollback. Unlike toggling mouse
+    /// reporting off, applications can request mouse reporting again normally.
+    ///
+    /// GhostWin only: upstream Ghostty does not have this action. It may
+    /// change or be removed if upstream adds its own.
+    reset_mouse_reporting,
+
     /// Toggle the command palette.
     ///
     /// The command palette is a popup that lets you see what actions
@@ -924,7 +945,7 @@ pub const Action = union(enum) {
     /// in the background indefinitely, and the keybinds become available
     /// for terminal applications to use.
     ///
-    /// Only implemented on macOS.
+    /// Only implemented on macOS and Windows.
     undo,
 
     /// Redo the last undoable action for the focused surface or terminal,
@@ -1013,7 +1034,7 @@ pub const Action = union(enum) {
             .{ .name = "GhosttyBindingAction" },
         ),
 
-        .none => void,
+        .none, .win32 => void,
     };
 
     pub const CrashThread = enum {
@@ -1450,6 +1471,7 @@ pub const Action = union(enum) {
             .toggle_window_float_on_top,
             .toggle_secure_input,
             .toggle_mouse_reporting,
+            .reset_mouse_reporting,
             .toggle_command_palette,
             .toggle_background_opacity,
             .show_on_screen_keyboard,
@@ -1476,6 +1498,7 @@ pub const Action = union(enum) {
             .toggle_tab_overview,
             .new_split,
             .goto_split,
+            .swap_split,
             .goto_window,
             .toggle_split_zoom,
             .toggle_readonly,

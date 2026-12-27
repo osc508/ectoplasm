@@ -225,7 +225,11 @@ pub fn add(
     // (note: errno is C stdlib but we just include it here because that's
     // where it's generally included otherwise)
     try translate_c.addImportToModule(b, "posix_c", step.root_module, .{
-        .source = .{ .includes = .{ .files = &.{
+        .source = .{ .includes = .{ .files = if (target.result.os.tag == .windows) &.{
+            .{ .path = "errno.h" },
+            .{ .path = "signal.h" },
+            .{ .path = "sys/types.h" },
+        } else &.{
             .{ .path = "errno.h" },
             .{ .path = "pwd.h" },
             .{ .path = "signal.h" },
@@ -516,7 +520,10 @@ pub fn add(
     }
 
     // Other dependencies, mostly pure Zig
-    if (b.lazyDependency("opengl", .{})) |dep| {
+    if (b.lazyDependency("opengl", .{
+        .target = target,
+        .optimize = optimize,
+    })) |dep| {
         step.root_module.addImport("opengl", dep.module("opengl"));
     }
     if (b.lazyDependency("vaxis", .{
@@ -610,6 +617,7 @@ pub fn add(
         .freetype = true,
         .@"backend-metal" = target.result.os.tag.isDarwin(),
         .@"backend-osx" = target.result.os.tag == .macos,
+        .@"backend-win32" = self.config.app_runtime == .win32 and target.result.os.tag == .windows,
         // OpenGL3 backend should only be built on non-Apple targets.
         // Apple platforms use Metal (and macOS may also use the OSX backend).
         .@"backend-opengl3" = !target.result.os.tag.isDarwin(),
@@ -699,6 +707,38 @@ pub fn add(
         switch (self.config.app_runtime) {
             .none => {},
             .gtk => try self.addGtk(step),
+            .win32 => {
+                // Link Windows system libraries for Win32 runtime
+                if (step.rootModuleTarget().os.tag == .windows) {
+                    if (step.kind == .@"test") step.root_module.addCSourceFile(.{
+                        .file = b.path("test/win32/clipboard_producer.cpp"),
+                        .flags = &.{ "-fno-exceptions", "-fno-rtti" },
+                    });
+                    step.root_module.addCSourceFiles(.{
+                        .files = &.{ "src/apprt/win32/composition.c", "src/apprt/win32/clipboard.cpp", "src/apprt/win32/bell.cpp", "src/apprt/win32/accessibility.cpp" },
+                        .language = .cpp,
+                        .flags = &.{ "-fno-exceptions", "-fno-rtti" },
+                    });
+                    step.root_module.linkSystemLibrary("d3d11", .{});
+                    step.root_module.linkSystemLibrary("dxgi", .{});
+                    step.root_module.linkSystemLibrary("dcomp", .{});
+                    step.root_module.linkSystemLibrary("opengl32", .{});
+                    step.root_module.linkSystemLibrary("gdi32", .{});
+                    step.root_module.linkSystemLibrary("user32", .{});
+                    step.root_module.linkSystemLibrary("dwrite", .{});
+                    step.root_module.linkSystemLibrary("dwmapi", .{});
+                    step.root_module.linkSystemLibrary("shcore", .{});
+                    step.root_module.linkSystemLibrary("imm32", .{});
+                    step.root_module.linkSystemLibrary("shell32", .{});
+                    step.root_module.linkSystemLibrary("wininet", .{});
+                    step.root_module.linkSystemLibrary("comdlg32", .{});
+                    step.root_module.linkSystemLibrary("comctl32", .{});
+                    step.root_module.linkSystemLibrary("ole32", .{});
+                    step.root_module.linkSystemLibrary("oleaut32", .{});
+                    step.root_module.linkSystemLibrary("windowscodecs", .{});
+                    step.root_module.linkSystemLibrary("winmm", .{});
+                }
+            },
         }
     }
 

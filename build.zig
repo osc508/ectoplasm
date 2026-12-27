@@ -85,6 +85,7 @@ pub fn build(b: *std.Build) !void {
         "Run the app under valgrind",
     );
     const test_step = b.step("test", "Run tests");
+    const test_build_step = b.step("test-build", "Build tests without running them (compile check)");
     const test_lib_vt_step = b.step(
         "test-lib-vt",
         "Run libghostty-vt tests",
@@ -563,9 +564,15 @@ pub fn build(b: *std.Build) !void {
                     .omit_frame_pointer = false,
                     .unwind_tables = .sync,
                 }),
-                .use_llvm = if (valgrind) true else null,
+                // Use LLVM for the Win32 test runner, as in earlier Windows builds.
+                .use_llvm = if (valgrind or config.target.result.os.tag == .windows) true else null,
                 .test_runner = test_runner,
             });
+            if (config.app_runtime == .win32 and config.target.result.os.tag == .windows) {
+                // Layered child HWNDs require the application's Windows
+                // compatibility manifest even when created by a unit test.
+                config.addWindowsResources(test_exe_ptr.*.root_module);
+            }
             _ = try deps.add(test_exe_ptr.*);
             try c_deps.add(b, .@"ghostty-h", test_exe_ptr.*.root_module, &config, .{
                 .target = config.baselineTarget(b.graph.io),
@@ -585,7 +592,9 @@ pub fn build(b: *std.Build) !void {
         if (config.emit_test_exe) {
             const test_exe_install = b.addInstallArtifact(test_exe, .{});
             test_step.dependOn(&test_exe_install.step);
+            test_build_step.dependOn(&test_exe_install.step);
         }
+        test_build_step.dependOn(&test_exe.step);
 
         // Normal test running
         addShardedTestRuns(b, &config, test_exe, test_step, test_shards);
@@ -636,6 +645,37 @@ pub fn build(b: *std.Build) !void {
         translations_step.dependOn(v.update_step);
     } else {
         _ = b.addFail("cannot update translations when i18n is disabled");
+    }
+
+    // This must be a make-time step: Zig can reuse the configured build graph
+    // without calling build() again. Share one run across the development steps
+    // so selecting multiple steps still checks the local cache only once.
+    if (!config.is_dep) {
+        const cache_check = b.addExecutable(.{
+            .name = "ghostty-cache-check",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/build/cache_check.zig"),
+                .target = b.graph.host,
+                .optimize = .fast,
+                .strip = true,
+            }),
+        });
+        const cache_check_run = b.addRunArtifact(cache_check);
+        cache_check_run.has_side_effects = true;
+        cache_check_run.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
+        cache_check_run.setCwd(b.path(""));
+
+        for ([_]*std.Build.Step{
+            b.getInstallStep(),
+            run_step,
+            run_valgrind_step,
+            test_step,
+            test_build_step,
+            test_lib_vt_step,
+            test_lib_vt_build_step,
+            test_lib_vt_schema_step,
+            test_valgrind_step,
+        }) |step| step.dependOn(&cache_check_run.step);
     }
 }
 

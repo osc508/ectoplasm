@@ -5,6 +5,7 @@
 pub const Termio = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = @import("../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -24,6 +25,11 @@ const ProcessInfo = @import("../pty.zig").ProcessInfo;
 const compat_file = @import("../lib/compat/file.zig");
 
 const log = std.log.scoped(.io_exec);
+
+/// How long a push to the renderer mailbox may block before we drop
+/// the message. Blocking forever would wedge the IO thread whenever
+/// the renderer thread stops draining its mailbox.
+const renderer_mailbox_timeout_ns: u64 = 1 * std.time.ns_per_s;
 
 /// Mutex state argument for queueMessage.
 pub const MutexState = enum { locked, unlocked };
@@ -46,8 +52,11 @@ terminal: terminalpkg.Terminal,
 renderer_state: *renderer.State,
 
 /// A handle to wake up the renderer. This hints to the renderer that
-/// a repaint should happen.
-renderer_wakeup: xev.Async,
+/// a repaint should happen. Pointer to the renderer thread's Async,
+/// not a copy — xev.Async on the Windows IOCP backend has internal
+/// state (guard/wakeup/waiter). Copying gives a dead Async whose
+/// notify() never posts to the renderer's IOCP.
+renderer_wakeup: *xev.Async,
 
 /// The mailbox for notifying the renderer of things.
 renderer_mailbox: *renderer.Thread.Mailbox,
@@ -544,10 +553,15 @@ pub fn resize(
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
-        // Resizing the pty can immediately wake the shell with SIGWINCH.
-        // Hold the same lock used by processOutput before notifying it, so
-        // its redraw cannot be parsed against the old terminal dimensions.
-        try self.backend.resize(grid_size, size.terminal());
+        // POSIX can immediately wake the shell with SIGWINCH. Serialize its
+        // redraw against the new terminal dimensions. ConPTY is different:
+        // ResizePseudoConsole synchronously produces output, and its pipe
+        // reader needs this lock to process/drain it. Holding the lock across
+        // that call deadlocks after the first resize. On Windows, update our
+        // dimensions first, then resize ConPTY after releasing the lock.
+        if (comptime builtin.target.os.tag != .windows) {
+            try self.backend.resize(grid_size, size.terminal());
+        }
 
         // Update the size of our terminal state
         try self.terminal.resize(
@@ -571,8 +585,18 @@ pub fn resize(
         try self.semanticTreeUpdateLocked(td);
     }
 
+    if (comptime builtin.target.os.tag == .windows) {
+        log.debug("resizing ConPTY to {}x{}", .{ grid_size.columns, grid_size.rows });
+        try self.backend.resize(grid_size, size.terminal());
+        log.debug("ConPTY resize complete", .{});
+    }
+
     // Mail the renderer so that it can update the GPU and re-render
-    _ = self.renderer_mailbox.push(global.io(), .{ .resize = size }, .{ .forever = {} });
+    if (self.renderer_mailbox.push(
+        global.io(),
+        .{ .resize = size },
+        .{ .ns = renderer_mailbox_timeout_ns },
+    ) == 0) log.warn("renderer mailbox full, dropped resize", .{});
     self.renderer_wakeup.notify() catch {};
 }
 
@@ -768,9 +792,18 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
         }
 
         self.last_cursor_reset = now;
-        _ = self.renderer_mailbox.push(global.io(), .{
+        if (self.renderer_mailbox.push(global.io(), .{
             .reset_cursor_blink = {},
-        }, .{ .instant = {} });
+        }, .{ .instant = {} }) > 0) {
+            // Wake the renderer so it drains the mailbox. Without this, an
+            // unfocused renderer (cursor blink timer canceled in
+            // renderer/Thread.zig setFocus path) has no periodic wake source,
+            // and these reset_cursor_blink messages accumulate at up to
+            // 2/sec until the 64-slot mailbox is full — at which point
+            // bounded pushes (e.g. focusCallback's .focus message) stall
+            // for their timeout and drop.
+            self.renderer_wakeup.notify() catch {};
+        }
     }
 
     // If we have an inspector, we enter SLOW MODE because we need to

@@ -19,6 +19,13 @@ const log = std.log.scoped(.renderer_thread);
 
 const CURSOR_BLINK_INTERVAL = 600;
 
+/// Consecutive unhealthy/errored frames before we attempt GPU
+/// context-loss recovery, and the number of recovery attempts before
+/// we give up and leave the surface frozen. Only used on apprts that
+/// can recreate the GL context (win32/WGL).
+const UNHEALTHY_FRAMES_BEFORE_RECOVERY = 3;
+const MAX_CONTEXT_RECOVERIES = 3;
+
 /// Whether calls to `drawFrame` must be done from the app thread.
 ///
 /// The type used for sending messages to the IO thread. For now this is
@@ -81,6 +88,12 @@ mailbox: *Mailbox,
 
 /// Configuration we need derived from the main config.
 config: DerivedConfig,
+
+/// Count of consecutive drawFrame calls that errored or completed
+/// unhealthy, and the number of GPU context-loss recoveries attempted.
+/// Only used on apprts that can recreate the GL context (win32/WGL).
+unhealthy_frames: u8 = 0,
+context_recoveries: u8 = 0,
 
 flags: packed struct {
     /// This is true when a blinking cursor should be visible and false
@@ -184,8 +197,45 @@ pub fn deinit(self: *Thread) void {
         self.compression.deinit();
     self.loop.deinit();
 
-    // Nothing can possibly access the mailbox anymore, destroy it.
+    // A surface can stop (or fail to start) before we adopt a queued grid.
+    // The surface owns the latest reference; each queued change owns its
+    // predecessor, just as it would in drainMailbox.
+    while (self.mailbox.pop(global.io())) |message| switch (message) {
+        .font_grid => |grid| grid.set.deref(grid.old_key),
+        .search_viewport_matches => |matches| matches.arena.deinit(),
+        .search_selected_match => |match| if (match) |v| v.arena.deinit(),
+        else => message.deinit(),
+    };
     self.mailbox.destroy(self.alloc);
+}
+
+test "renderer shutdown releases superseded font grids before the first draw" {
+    const font = @import("../font/main.zig");
+    const testing = std.testing;
+
+    var config = try configpkg.Config.default(testing.allocator);
+    defer config.deinit();
+    var font_config = try font.SharedGridSet.DerivedConfig.init(testing.allocator, &config);
+    defer font_config.deinit();
+    var set = try font.SharedGridSet.init(testing.allocator);
+    defer set.deinit();
+
+    const original, _ = try set.ref(&font_config, .{ .points = 12 });
+    const current, const grid = try set.ref(&font_config, .{ .points = 14 });
+    {
+        // No renderer thread is running: shutdown must discard the message.
+        var thread = try Thread.init(testing.allocator, &config, undefined, undefined, undefined);
+        defer thread.deinit();
+        try testing.expect(thread.mailbox.push(global.io(), .{ .font_grid = .{
+            .grid = grid,
+            .set = &set,
+            .old_key = original,
+            .new_key = current,
+        } }, .instant) > 0);
+    }
+    try testing.expectEqual(@as(usize, 1), set.count());
+    set.deref(current);
+    try testing.expectEqual(@as(usize, 0), set.count());
 }
 
 /// The main entrypoint for the thread.
@@ -400,8 +450,9 @@ fn drainMailbox(self: *Thread) !void {
             },
 
             .presentation_health => |v| self.renderer.setPresentationHealth(v),
-
             .resize => |v| self.renderer.setScreenSize(v),
+
+            .background_opacity_override => |v| self.renderer.setBackgroundOpacityOverride(v),
 
             .change_config => |config| {
                 defer config.alloc.destroy(config.thread);
@@ -460,6 +511,25 @@ fn changeConfig(self: *Thread, config: *const DerivedConfig) !void {
 /// Trigger a draw. This will not update frame data or anything, it will
 /// just trigger a draw/paint.
 fn drawFrame(self: *Thread, now: bool) void {
+    if (comptime @hasDecl(apprt.Surface, "postOpaquePresentationFallback")) {
+        switch (self.surface.opaque_fallback.load(.acquire)) {
+            .waiting_for_ui, .replacing, .cancelled => return,
+            .ready => {
+                if (self.surface.opaque_fallback.cmpxchgStrong(.ready, .idle, .acq_rel, .acquire) == null)
+                    self.rebuildContext();
+                return;
+            },
+            .failed => {
+                if (self.context_recoveries < MAX_CONTEXT_RECOVERIES) {
+                    self.context_recoveries += 1;
+                    self.surface.postOpaquePresentationFallback(.failed);
+                }
+                return;
+            },
+            .idle, .requested => {},
+        }
+    }
+
     // If we're invisible, we do not draw.
     if (!self.flags.visible) return;
 
@@ -467,8 +537,96 @@ fn drawFrame(self: *Thread, now: bool) void {
     // when we're forced to via `now`.
     if (!now and self.renderer.hasVsync()) return;
 
-    self.renderer.drawFrame(false) catch |err|
-        log.warn("error drawing err={}", .{err});
+    {
+        var errored = false;
+        self.renderer.drawFrame(false) catch |err| {
+            errored = true;
+            log.warn("error drawing err={}", .{err});
+        };
+
+        // On apprts where we own the GL context (win32/WGL), a run of
+        // consecutive errored or unhealthy frames means the context was
+        // likely lost (driver reset/TDR), so we tear it down and
+        // recreate it. The health atomic is safe to read here because
+        // GL frame completion is synchronous: it was set on this thread
+        // during the drawFrame above.
+        if (comptime @hasDecl(apprt.Surface, "recreateGLContext")) {
+            // An unavailable interop extension cannot recover by drawing
+            // again. An unfocused, idle surface may never get another wake.
+            if (self.startOpaqueFallback()) return;
+            if (errored or self.renderer.health.load(.seq_cst) == .unhealthy) {
+                self.unhealthy_frames +|= 1;
+                if (self.unhealthy_frames >= UNHEALTHY_FRAMES_BEFORE_RECOVERY and
+                    self.context_recoveries < MAX_CONTEXT_RECOVERIES)
+                {
+                    self.unhealthy_frames = 0;
+                    self.context_recoveries += 1;
+                    self.recoverContext();
+                }
+            } else {
+                self.unhealthy_frames = 0;
+            }
+        }
+    }
+}
+
+/// Attempt to recover from a lost GPU context (driver reset/TDR) by
+/// tearing down all GPU state, recreating the GL context, and
+/// rebuilding. Runs entirely on the renderer thread. Only referenced
+/// on apprts with recreateGLContext (win32), so it is never analyzed
+/// elsewhere. If any step fails we return; the swap chain is left
+/// defunct so subsequent drawFrames error harmlessly until the next
+/// (bounded) recovery attempt.
+fn recoverContext(self: *Thread) void {
+    log.warn("renderer unhealthy, attempting GPU context recovery", .{});
+
+    // Tear down all GPU state. The old (lost) context is still
+    // current, so the GL deletes are no-ops or harmless errors.
+    self.renderer.threadExit();
+
+    self.rebuildContext();
+}
+
+/// Rebind WGL after a driver reset or the UI thread's window replacement.
+fn rebuildContext(self: *Thread) void {
+    // Recreate the GL context and make it current on this thread.
+    self.surface.recreateGLContext() catch |err| {
+        log.warn("error recreating GL context err={}", .{err});
+        return;
+    };
+
+    // Reload GL function pointers for the new context. On failure,
+    // threadEnter releases the context and future draws fail before GL calls.
+    self.renderer.threadEnter(self.surface) catch |err| {
+        log.warn("error in threadEnter during context recovery err={}", .{err});
+        return;
+    };
+
+    // Reload CPU-side images before resources are rebuilt lazily on draw.
+    self.renderer.rebuildAfterContextLoss();
+
+    // Rebuild the swap chain and shaders.
+    self.renderer.displayRealized() catch |err| {
+        log.warn("error in displayRealized during context recovery err={}", .{err});
+        return;
+    };
+
+    // Hidden surfaces rebuild their first frame when they become visible.
+    if (!self.flags.visible) return;
+    // Draw immediately; a healthy frame flips the health atomic back
+    // and notifies the surface.
+    self.renderer.drawFrame(true) catch |err| {
+        log.warn("error drawing after context recovery err={}", .{err});
+    };
+    _ = self.startOpaqueFallback();
+}
+
+fn startOpaqueFallback(self: *Thread) bool {
+    if (self.surface.opaque_fallback.load(.acquire) != .requested) return false;
+    self.unhealthy_frames = 0;
+    self.renderer.threadExit();
+    self.surface.postOpaquePresentationFallback(.requested);
+    return true;
 }
 
 fn wakeupCallback(

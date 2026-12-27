@@ -6,7 +6,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const posix = std.posix;
 const build_config = @import("build_config.zig");
-const macos = @import("macos");
+const macos = if (builtin.target.os.tag.isDarwin()) @import("macos") else undefined;
 const cli = @import("cli.zig");
 const renderer = @import("renderer.zig");
 const apprt = @import("apprt.zig");
@@ -29,6 +29,9 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     // a global is because the C API needs to be able to access this state;
     // no other Zig code should EVER access the global state.
     global.init(.{ .main = minimal }) catch |err| {
+        // Every error here is about the command line, so its reader is at
+        // the console the command was typed in.
+        if (comptime builtin.os.tag == .windows) attachParentConsole();
         var buffer: [1024]u8 = undefined;
         var stderr_writer = std.Io.File.stderr().writer(
             std.Io.Threaded.global_single_threaded.io(),
@@ -66,6 +69,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
 
     // Execute our action if we have one
     if (global.action()) |action| {
+        if (comptime builtin.os.tag == .windows) attachParentConsole();
         std.log.info("executing CLI action={}", .{action});
         std.process.exit(action.run(alloc) catch |err| err: {
             std.log.err("CLI action failed error={}", .{err});
@@ -112,6 +116,28 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
 
     // Run the GUI event loop
     try app_runtime.run();
+}
+
+/// A Windows GUI-subsystem executable starts detached. CLI actions such as
+/// +ssh need the invoking terminal, including any pipes or files the shell
+/// supplied for individual streams.
+fn attachParentConsole() void {
+    const kernel32 = struct {
+        extern "kernel32" fn AttachConsole(process_id: u32) callconv(.winapi) i32;
+        extern "kernel32" fn GetStdHandle(id: i32) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn SetStdHandle(id: i32, handle: *anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn GetFileType(handle: *anyopaque) callconv(.winapi) u32;
+    };
+    const streams = [_]i32{ -10, -11, -12 }; // STD_INPUT/OUTPUT/ERROR_HANDLE
+    var inherited: [streams.len]?*anyopaque = @splat(null);
+    for (streams, &inherited) |id, *saved| {
+        const handle = kernel32.GetStdHandle(id) orelse continue;
+        if (kernel32.GetFileType(handle) != 0) saved.* = handle;
+    }
+    if (kernel32.AttachConsole(std.math.maxInt(u32)) == 0) return;
+    for (streams, inherited) |id, handle| {
+        if (handle) |h| _ = kernel32.SetStdHandle(id, h);
+    }
 }
 
 // The function std.log will call.

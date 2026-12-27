@@ -10,16 +10,37 @@ exe: *std.Build.Step.Compile,
 /// The install step for the executable.
 install_step: *std.Build.Step.InstallArtifact,
 
+/// The install step for the console launcher of the native Windows
+/// application, `ghostwin.com`. Null for every other build.
+launcher_install_step: ?*std.Build.Step.InstallArtifact,
+
+/// The file name of the executable, without an extension. The native
+/// Windows application is distributed as GhostWin, so its executable is
+/// `ghostwin.exe`. Every other build keeps upstream's name.
+///
+/// Keep this in step with `exe_name` in `src/apprt/win32/product.zig` and
+/// with `OriginalFilename` in `dist/windows/ghostty.rc`.
+pub fn exeName(cfg: *const Config) []const u8 {
+    return if (cfg.app_runtime == .win32) "ghostwin" else "ghostty";
+}
+
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
     const exe: *std.Build.Step.Compile = b.addExecutable(.{
-        .name = "ghostty",
+        .name = exeName(cfg),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = cfg.target,
             .optimize = cfg.optimize,
             .strip = cfg.strip,
             .omit_frame_pointer = cfg.omitFramePointer(),
-            .unwind_tables = if (cfg.strip) .none else .sync,
+            // MinGW's CRT and Windows SEH require unwind metadata even
+            // when debug symbols are stripped from a release executable.
+            .unwind_tables = if (cfg.target.result.os.tag == .windows)
+                .async
+            else if (cfg.strip)
+                .none
+            else
+                .sync,
         }),
         // Crashes on x86_64 self-hosted on 0.15.1
         .use_llvm = true,
@@ -43,10 +64,16 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     // OS-specific
     switch (cfg.target.result.os.tag) {
         .windows => {
-            exe.subsystem = .windows;
-            exe.root_module.addWin32ResourceFile(.{
-                .file = b.path("dist/windows/ghostty.rc"),
-            });
+            // Subsystem selection:
+            // - Debug builds always use Console (visible stderr).
+            // - Release builds default to Windows (no console window) but
+            //   can opt into Console via -Dwindows-console=true to debug
+            //   crashes from end-user reports.
+            exe.subsystem = if (cfg.optimize == .debug or cfg.windows_console)
+                .console
+            else
+                .windows;
+            cfg.addWindowsResources(exe.root_module);
         },
 
         else => {},
@@ -55,13 +82,67 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     return .{
         .exe = exe,
         .install_step = install_step,
+        .launcher_install_step = if (cfg.app_runtime == .win32) try initLauncher(b, cfg) else null,
     };
+}
+
+/// The console launcher. The executable above is a GUI-subsystem program in
+/// a release build, and a shell does not wait for one, so a CLI action typed
+/// at a prompt would share the console with the shell. A shell runs
+/// `ghostwin.com` for the bare name and waits for it; see
+/// `src/apprt/win32/launcher.zig`.
+fn initLauncher(b: *std.Build, cfg: *const Config) !*std.Build.Step.InstallArtifact {
+    const launcher = b.addExecutable(.{
+        .name = b.fmt("{s}-launcher", .{exeName(cfg)}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = cfg.target,
+            .optimize = cfg.optimize,
+            .strip = cfg.strip,
+            .unwind_tables = .async,
+        }),
+        .use_llvm = true,
+    });
+    launcher.subsystem = .console;
+
+    var launcher_cfg = cfg.*;
+    launcher_cfg.exe_entrypoint = .win32_launcher;
+    const options = b.addOptions();
+    try launcher_cfg.addOptions(options);
+    launcher.root_module.addOptions("build_options", options);
+
+    // It starts the executable that shares its name. No debug symbols are
+    // installed for it: it has a few dozen lines of its own.
+    return b.addInstallArtifact(launcher, .{
+        .dest_sub_path = b.fmt("{s}.com", .{exeName(cfg)}),
+        .pdb_dir = .disabled,
+    });
 }
 
 /// Add the ghostty exe to the install target.
 pub fn install(self: *const Ghostty) void {
     const b = self.install_step.step.owner;
     b.getInstallStep().dependOn(&self.install_step.step);
+    if (self.launcher_install_step) |step| b.getInstallStep().dependOn(&step.step);
+
+    const target = self.exe.root_module.resolved_target.?;
+    if (target.result.os.tag == .windows) {
+        // Copy Microsoft's matching runtime pair; loading it dynamically
+        // keeps GNU cross-builds independent of MSVC import libraries.
+        const conpty = b.lazyDependency("conpty", .{ .target = target }) orelse return;
+        b.getInstallStep().dependOn(&b.addInstallBinFile(
+            conpty.namedLazyPath("dll"),
+            "conpty.dll",
+        ).step);
+        b.getInstallStep().dependOn(&b.addInstallBinFile(
+            conpty.namedLazyPath("host"),
+            "OpenConsole.exe",
+        ).step);
+        b.getInstallStep().dependOn(&b.addInstallFile(
+            b.path("dist/windows/conpty-LICENSE.txt"),
+            "share/licenses/conpty/LICENSE.txt",
+        ).step);
+    }
 }
 
 /// If we're in NixOS but not in the shell environment then we issue

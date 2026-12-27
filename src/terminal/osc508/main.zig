@@ -15,6 +15,7 @@ pub const Endpoint = @import("Endpoint.zig");
 pub const Announcement = session.Announcement;
 pub const Flags = session.Flags;
 pub const Inband = inband.Inband;
+pub const Live = tree.Live;
 pub const Message = session.Message;
 pub const Node = tree.Node;
 pub const Region = tree.Region;

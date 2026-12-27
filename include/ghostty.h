@@ -4,7 +4,7 @@
 // comprehensive, it is tailored to the needs of the macOS app and not designed
 // for external use, hence why most functions are undocumented and some are
 // macOS-specific (e.g. ones dealing with the Metal graphics API).
-// 
+//
 // External embedders should instead use `libghostty-vt` or other related
 // packages, which are extensively documented and designed from the ground up
 // to be used in other software. Header files for which can be found in
@@ -1053,6 +1053,7 @@ typedef enum {
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
   GHOSTTY_ACTION_SET_WINDOW_THEME,
+  GHOSTTY_ACTION_SWAP_SPLIT,
   GHOSTTY_ACTION_SEMANTIC_TREE_CHANGED,
 } ghostty_action_tag_e;
 
@@ -1099,6 +1100,7 @@ typedef union {
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
   ghostty_action_window_theme_e set_window_theme;
+  ghostty_action_goto_split_e swap_split;
 } ghostty_action_u;
 
 typedef struct {

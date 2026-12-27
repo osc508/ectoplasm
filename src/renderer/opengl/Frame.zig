@@ -4,6 +4,7 @@ const Self = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
+const apprt = @import("../../apprt.zig");
 
 const global = @import("../../global.zig");
 const Renderer = @import("../generic.zig").Renderer(OpenGL);
@@ -58,11 +59,10 @@ pub fn complete(self: *const Self, sync: bool) void {
     _ = sync;
 
     // If there are any GL errors, consider the frame unhealthy.
-    const health: Health = if (gl.errors.getError()) .healthy else |_| .unhealthy;
+    var health: Health = if (gl.errors.getError()) .healthy else |_| .unhealthy;
 
-    // If the frame is healthy, draw it to an ExportedFrame
-    // Then sync before exporting and pushing to the present queue.
-    // The apprt pulls from this queue in its snapshot handler.
+    // Present healthy frames. EGL exports need GL completion before handoff;
+    // WGL/D3D synchronization is provided by the shared-resource lock.
     const presented_frame: ?OpenGL.ExportedFrame = if (health == .healthy) frame: {
         const presentation_health = self.renderer.presentationHealth();
         const frame = self.renderer.api.present(
@@ -70,6 +70,7 @@ pub fn complete(self: *const Self, sync: bool) void {
             presentation_health,
         ) catch |err| {
             log.warn("failed to present render target: err={}", .{err});
+            health = .unhealthy;
             break :frame null;
         };
 
@@ -77,23 +78,24 @@ pub fn complete(self: *const Self, sync: bool) void {
         // the export failed. That's usually permanent (e.g. a driver
         // without DMABUF export, like Mesa under WSL), so stop trying and
         // use CPU presentation from now on instead of failing every frame.
-        if (presentation_health == .healthy and frame == .memory) {
-            self.renderer.setPresentationHealth(.unhealthy);
+        // WGL presents directly and exports nothing.
+        if (comptime OpenGL.ExportedFrame != void) {
+            if (presentation_health == .healthy and frame == .memory) {
+                self.renderer.setPresentationHealth(.unhealthy);
+            }
         }
 
         break :frame frame;
     } else null;
 
-    // Sync after frame draw AND frame present GL calls.
-    gl.finish();
-
+    if (comptime apprt.runtime != apprt.win32) gl.finish();
     // At this point the ExportedFrame is finished and can be shared
-    if (presented_frame) |frame| {
+    if (comptime OpenGL.ExportedFrame != void) if (presented_frame) |frame| {
         self.renderer.pushFrame(frame);
 
         // Notify the surface that it should redraw
-        _ = self.renderer.surface_mailbox.push(.redraw, .{ .forever = {} });
-    }
+        _ = self.renderer.surface_mailbox.push(.redraw, .instant);
+    };
 
     // Report the health to the renderer.
     self.renderer.frameCompleted(health);

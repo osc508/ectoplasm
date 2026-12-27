@@ -1,0 +1,193 @@
+param([Parameter(Mandatory=$true)][string]$ExePath)
+
+# A screen reader's view of a program that describes its interface as a tree
+# (OSC 508). A small program in a test-owned window sends one. This process
+# is a UI Automation client, which reads the elements, follows the focus and
+# uses their patterns. All input goes to the window as messages; no global
+# input is used.
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
+. (Join-Path $PSScriptRoot 'owned_windows.ps1')
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+
+function Wait-For($condition, $description) {
+    $deadline = (Get-Date).AddSeconds(20)
+    while ($true) {
+        # An element can go away while it is read.
+        $result = try { & $condition } catch [System.Windows.Automation.ElementNotAvailableException] { $false }
+        if ($result) { break }
+        $proc.Refresh()
+        if ($proc.HasExited) { throw "Test process exited: $description" }
+        if ((Get-Date) -gt $deadline) { throw "Timed out: $description. Diagnostics: $taskDir" }
+        Start-Sleep -Milliseconds 50
+    }
+}
+function Assert-Equal($actual, $expected, $description) {
+    if ($actual -cne $expected) { throw "${description}: got [$actual], expected [$expected]" }
+    Write-Output "PASS=$description"
+}
+function Assert-True($condition, $description) {
+    if (-not $condition) { throw $description }
+    Write-Output "PASS=$description"
+}
+function Send-Text([string]$text) {
+    foreach ($char in $text.ToCharArray()) { [OwnedTestWindows]::Post($pane, 0x102, [int]$char, 1) }
+}
+$automation = [System.Windows.Automation.AutomationElement]
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+function Element-Of([int]$id) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition($automation::AutomationIdProperty, "osc508-$id")
+    $automation::FromHandle($pane).FindFirst('Descendants', $condition)
+}
+function Pattern-Of($element, [string]$name) {
+    $pattern = $null
+    [void]$element.TryGetCurrentPattern(([Type]"System.Windows.Automation.${name}Pattern")::Pattern, [ref]$pattern)
+    $pattern
+}
+# Not the pattern itself, since a function returns an empty one as nothing.
+function Has-Pattern($element, [string]$name) { $null -ne (Pattern-Of $element $name) }
+# What the program was asked to do.
+function Asked { if (Test-Path $log) { [IO.File]::ReadAllText($log) } else { '' } }
+
+$program = @'
+param([string]$log)
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Con {
+    [DllImport("kernel32")] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32")] static extern bool SetConsoleMode(IntPtr h, uint mode);
+    public static void Raw() { SetConsoleMode(GetStdHandle(-10), 0x200); SetConsoleMode(GetStdHandle(-11), 0xF); }
+}
+"@
+[Con]::Raw()
+$in = [Console]::OpenStandardInput(); $out = [Console]::OpenStandardOutput()
+function Send([string]$s) { $b = [Text.Encoding]::UTF8.GetBytes($s); $out.Write($b, 0, $b.Length); $out.Flush() }
+function Message([string]$head, $data) {
+    $json = ConvertTo-Json $data -Compress -Depth 9
+    Send ("$e]508;$head;" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=') + [char]27 + '\')
+}
+$e = [string][char]27; $fruit = 'alpha', 'beta', 'gamma'; $script:at = 0; $script:seq = 0; $script:name = 'gr' + [char]0xFC + 'n'
+function Tree {
+    $script:seq = 1
+    $nodes = @(
+        @{ id = 1; role = 'group'; label = 'Picker'; children = 2, 3, 4 },
+        @{ id = 2; role = 'textbox'; label = 'Name'; description = 'Any name'; value = $script:name; sel = @{ anchor = 1; focus = 3 }; actions = @('set_value', 'set_selection'); bounds = 0, 0, 20, 1 },
+        @{ id = 3; role = 'listbox'; label = 'Fruit'; children = 10, 11, 12; bounds = 0, 1, 20, 3 },
+        @{ id = 4; role = 'slider'; label = 'Size'; num = 5; min = 0; max = 10; actions = @('increment', 'decrement'); bounds = 0, 4, 20, 1 })
+    for ($i = 0; $i -lt 3; $i++) {
+        $nodes += @{ id = 10 + $i; role = 'option'; label = $fruit[$i]; pos = $i + 1; size = 3; selected = ($i -eq $script:at); actions = @('click', 'focus'); bounds = 0, ($i + 1), 20, 1 }
+    }
+    Message 't=update:f=1' @{ seq = 1; full = $true; root = 1; focus = 10 + $script:at; name = 'picker'; nodes = $nodes }
+}
+Send "$e[?1049h$e[HName: green$e[2;1Halpha$e[3;1Hbeta$e[4;1Hgamma$e[5;1HSize$e[?2508h"
+$pending = ''; $buffer = New-Object byte[] 4096
+while (($n = $in.Read($buffer, 0, 4096)) -gt 0) {
+    $pending += [Text.Encoding]::UTF8.GetString($buffer, 0, $n)
+    while ($pending -match "^(?s)(?:$e\[\?508;([\d;]*)y|$e\]508;(.*?)$e\\|([^$e]))") {
+        $pending = $pending.Substring($matches[0].Length)
+        if ($matches[1]) {
+            $p = $matches[1].Split(';')
+            if ($p[0] -eq '1') { if ([int]$p[5] -band 1) { Send "$e[?2509h" }; if ([int]$p[5] -band 2) { Send "$e[?2510h" } }
+            if ($p[0] -eq '2') { Tree }
+            if ($p[0] -eq '4') {
+                [IO.File]::AppendAllText($log, "action $($p[2]) $($p[3])`n")
+                if ([int]$p[2] -ge 10) { $script:at = [int]$p[2] - 10; Tree }
+            }
+        } elseif ($matches[2]) {
+            $parts = $matches[2].Split(';'); $data = $parts[1]; while ($data.Length % 4) { $data += '=' }
+            [IO.File]::AppendAllText($log, "$($parts[0]) $([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($data)))`n")
+        } elseif ($matches[3] -eq 'j') { $script:at = ($script:at + 1) % 3; Tree }
+        elseif ($matches[3] -eq 'q') { Send "$e[?2508l$e[?1049lbye"; Start-Sleep 60; exit }
+    }
+}
+'@
+
+Exit-IfSessionLocked 'The semantic tree test'
+$taskDir = Join-Path $env:TEMP ('ghostty-semantic-tree-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $taskDir | Out-Null
+$script = Join-Path $taskDir 'program.ps1'
+$log = Join-Path $taskDir 'asked.txt'
+[IO.File]::WriteAllText($script, $program)
+$arguments = '--config-default-files=false --auto-update=off --shell-integration=none --confirm-close-surface=false' +
+    ' --window-width=60 --window-height=16' +
+    " --command=`"powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script $log`""
+$proc = $null
+$passed = $false
+try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
+    $procHandle = $proc.Handle
+    [OwnedTestWindows]::Pid = $proc.Id
+    Wait-For { @([OwnedTestWindows]::Find('GhosttyWindow', [IntPtr]::Zero)).Count -eq 1 } 'window'
+    $window = [OwnedTestWindows]::Find('GhosttyWindow', [IntPtr]::Zero)[0]
+    Wait-For { @([OwnedTestWindows]::Find('GhosttyTerminal', $window)).Count -eq 1 } 'terminal pane'
+    $pane = [OwnedTestWindows]::Find('GhosttyTerminal', $window)[0]
+
+    # The first request of a client makes the terminal ask for the tree.
+    Wait-For { $null -ne (Element-Of 11) } "the program's tree"
+    $root = $walker.GetFirstChild($automation::FromHandle($pane))
+    Assert-Equal $root.Current.Name 'Picker' 'the tree is under the pane'
+    $names = @(); $child = $walker.GetFirstChild($root)
+    while ($child) { $names += $child.Current.ControlType.ProgrammaticName + ' ' + $child.Current.Name; $child = $walker.GetNextSibling($child) }
+    Assert-Equal ($names -join ', ') 'ControlType.Edit Name, ControlType.List Fruit, ControlType.Slider Size' 'its elements are in order'
+    Assert-True ($walker.GetParent((Element-Of 12)) -eq (Element-Of 3)) 'an option is in its list'
+    Assert-True (-not (Has-Pattern ($automation::FromHandle($pane)) 'Text')) 'the text of the screen is out of the way'
+
+    # Focus. It moves with the program, and a client can move it.
+    $alpha = Element-Of 10
+    Assert-True ((Pattern-Of $alpha 'SelectionItem').Current.IsSelected) 'the first option is selected'
+    Assert-Equal @((Pattern-Of (Element-Of 3) 'Selection').Current.GetSelection())[0].Current.Name 'alpha' 'the list says which'
+    Send-Text 'j'
+    Wait-For { (Pattern-Of (Element-Of 11) 'SelectionItem').Current.IsSelected } 'the second option is selected'
+    Assert-True (-not (Pattern-Of $alpha 'SelectionItem').Current.IsSelected) 'an element that a client holds stays current'
+    (Pattern-Of (Element-Of 12) 'Invoke').Invoke()
+    Wait-For { (Asked) -match 'action 12 1\n' } 'invoking an element clicks it in the program'
+    Wait-For { (Pattern-Of (Element-Of 12) 'SelectionItem').Current.IsSelected } 'and the tree follows'
+    (Pattern-Of $alpha 'SelectionItem').Select()
+    Wait-For { (Asked) -match 'action 10 2\n' } 'selecting an option focuses it in the program'
+    Write-Output 'PASS=clients can use the elements'
+
+    # A text field.
+    $field = Element-Of 2
+    $name = 'gr' + [char]0xFC + 'n'
+    Assert-Equal $field.Current.HelpText 'Any name' 'a field has its description'
+    Assert-Equal (Pattern-Of $field 'Value').Current.Value $name 'and its value'
+    $text = Pattern-Of $field 'Text'
+    Assert-Equal $text.DocumentRange.GetText(-1) $name 'and its text'
+    Assert-Equal $text.GetSelection()[0].GetText(-1) ('r' + [char]0xFC) 'and its selection'
+    Assert-True ($text.DocumentRange.GetEnclosingElement() -eq $field) 'the text belongs to the field'
+    $range = $text.DocumentRange
+    [void]$range.MoveEndpointByUnit('End', 'Character', -3)
+    $range.Select()
+    Wait-For { (Asked) -match 'node=2:do=set_selection.*"focus":1' } 'a client can select text'
+    (Pattern-Of $field 'Value').SetValue('blue')
+    Wait-For { (Asked) -match 'node=2:do=set_value.*blue' } 'a client can set a value'
+    Write-Output 'PASS=clients can edit a field'
+
+    $slider = Pattern-Of (Element-Of 4) 'RangeValue'
+    Assert-Equal "$($slider.Current.Value) of $($slider.Current.Maximum)" '5 of 10' 'a slider has a number'
+    $slider.SetValue(6)
+    Wait-For { (Asked) -match 'action 4 5\n' } 'a client can move a slider by a step'
+
+    # Places. Rows are one cell apart, and a point finds what is there.
+    $a = $alpha.Current.BoundingRectangle; $b = (Element-Of 11).Current.BoundingRectangle
+    Assert-True ($a.Height -gt 5 -and $b.Top -eq $a.Bottom -and $b.Left -eq $a.Left -and $b.Width -eq $a.Width) 'an option is below the other'
+
+    # The tree goes with the program, and the text comes back.
+    Send-Text 'q'
+    Wait-For { $null -eq (Element-Of 1) } 'the end of the tree'
+    Wait-For { Has-Pattern ($automation::FromHandle($pane)) 'Text' } 'the text of the screen is back'
+    Wait-For { (Pattern-Of ($automation::FromHandle($pane)) 'Text').DocumentRange.GetText(-1) -match 'bye' } 'what is on the screen'
+    Assert-True ($alpha.Current.Name -cne 'alpha') 'an element of an ended program is empty'
+
+    [OwnedTestWindows]::Post($window, 0x10, 0, 0)
+    if (-not $proc.WaitForExit(15000)) { throw 'The app does not exit while a client holds its elements' }
+    Assert-Equal $proc.ExitCode 0 'the app exits while a client holds its elements'
+    $passed = $true
+} finally {
+    if ($proc) {
+        $proc.Refresh()
+        # Only terminate the process tree created above, never other instances.
+        if (-not $proc.HasExited) { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null }
+    }
+    Complete-TestArtifacts $taskDir $passed
+}

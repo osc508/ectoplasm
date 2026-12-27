@@ -40,6 +40,13 @@ exe_entrypoint: ExeEntrypoint = .ghostty,
 version: std.SemanticVersion = .{ .major = 0, .minor = 0, .patch = 0 },
 lib_version: std.SemanticVersion = .{ .major = 0, .minor = 0, .patch = 0 },
 
+/// The application version from build.zig.zon or the VERSION file. That
+/// file follows upstream, so in the Windows fork, which has its own version
+/// numbers, it names the upstream version the build is based on. A source
+/// tarball made by `zig build dist` is the exception: its VERSION file holds
+/// the version of the build that made it.
+base_version: []const u8 = "",
+
 /// The absolute path the Ghostty executable is installed at, for the Linux
 /// desktop, D-Bus and systemd files that launch it. Null means they name
 /// the executable alone.
@@ -57,6 +64,7 @@ patchelf: ?PatchElf = null,
 /// Artifacts
 flatpak: bool = false,
 snap: bool = false,
+windows_console: bool = false,
 emit_bench: bool = false,
 emit_docs: bool = false,
 emit_exe: bool = false,
@@ -257,6 +265,12 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         "Build for Snap (do specific Snap operations). Only has an effect targeting Linux.",
     ) orelse false;
 
+    config.windows_console = b.option(
+        bool,
+        "windows-console",
+        "On Windows, link with the Console subsystem instead of the Windows GUI subsystem so stderr/stdout are visible. Useful for debugging release builds. Default false (Windows subsystem) for non-Debug builds; debug builds always use Console.",
+    ) orelse false;
+
     config.sentry = b.option(
         bool,
         "sentry",
@@ -344,6 +358,20 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
 
             else => return err,
         };
+        // A fork release can share a commit with independently versioned
+        // app or libghostty-vt tags. Prefer its Windows version in that case.
+        for (vsn.tags) |tag| {
+            if (std.mem.startsWith(u8, tag, "win-v")) {
+                const parsed = std.SemanticVersion.parse(tag["win-v".len..]) catch
+                    @panic("win-v tags must be in win-vX.Y.Z format");
+                break :version .{
+                    .major = parsed.major,
+                    .minor = parsed.minor,
+                    .patch = parsed.patch,
+                };
+            }
+        }
+
         for (vsn.tags) |tag| {
             // libghostty-vt release tags are checked by libVersion.
             if (std.mem.startsWith(u8, tag, lib_tag_prefix)) continue;
@@ -376,6 +404,7 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
             .build = vsn.short_hash,
         };
     };
+    config.base_version = versions.app_file orelse versions.app;
 
     // libghostty-vt properties
 
@@ -610,13 +639,7 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         "emit-themes",
         "Install bundled iTerm2-Color-Schemes Ghostty themes",
     ) orelse switch (target.result.os.tag) {
-        // There is no Windows app to install themes for, and asking for the
-        // themes package downloads and unpacks it on every build, whichever
-        // steps were requested. Some theme names (e.g. ones with a colon)
-        // aren't valid Windows file names, so unpacking it there fails and
-        // takes builds that never use the themes, such as
-        // `zig build test-lib-vt`, down with it.
-        .windows => false,
+        .windows => config.app_runtime == .win32,
         else => true,
     };
 
@@ -758,6 +781,21 @@ const PatchElf = struct {
     }
 };
 
+/// Embed the manifest, icon, and PE version matching the compiled binary.
+pub fn addWindowsResources(self: *const Config, module: *std.Build.Module) void {
+    const b = module.owner;
+    const components = .{ self.version.major, self.version.minor, self.version.patch };
+    if (self.version.major > 0xffff or self.version.minor > 0xffff or self.version.patch > 0xffff)
+        @panic("Windows PE version components must be in the range 0 through 65535");
+    module.addWin32ResourceFile(.{
+        .file = b.path("dist/windows/ghostty.rc"),
+        .flags = &.{
+            b.fmt("/DGHOSTTY_RC_NUMERIC={d},{d},{d},0", components),
+            b.fmt("/DGHOSTTY_RC_DOTTED={d}.{d}.{d}.0", components),
+        },
+    });
+}
+
 /// Add a patchelf step for the supplied `artifact`, depending on the supplied
 /// `step`, if `patchelf` is present in the config. Returns the patchelf step
 /// so that other steps can depend on it too. patchelf rewrites the artifact
@@ -850,6 +888,7 @@ pub fn addOptions(self: *const Config, step: *std.Build.Step.Options) !void {
         .{self.version},
         0,
     ));
+    step.addOption([]const u8, "app_base_version", self.base_version);
     var lib_version_buf: [1024]u8 = undefined;
     step.addOption(std.SemanticVersion, "lib_version", self.lib_version);
     step.addOption([:0]const u8, "lib_version_string", try std.mem.printSentinel(
@@ -1080,6 +1119,10 @@ pub const ExeEntrypoint = enum {
     webgen_config,
     webgen_actions,
     webgen_commands,
+
+    /// The console launcher of the native Windows application; see
+    /// src/apprt/win32/launcher.zig.
+    win32_launcher,
 };
 
 /// The release channel for the build.

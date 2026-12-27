@@ -108,8 +108,8 @@ pseudo_console: if (builtin.target.os.tag == .windows) ?windows.HPCON else void 
 /// for a more user-friendly API.
 data: ?*anyopaque = null,
 
-/// Process ID is set after start is called.
-pid: ?posix.system.pid_t = null,
+/// Process ID (POSIX) or process handle (Windows), set after start is called.
+pid: if (builtin.target.os.tag == .windows) ?windows.HANDLE else ?posix.system.pid_t = null,
 
 /// The various methods a process may exit.
 pub const Exit = if (builtin.target.os.tag == .windows) union(enum) {
@@ -637,7 +637,8 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
 
     for (argv, 0..) |arg, arg_i| {
         if (arg_i != 0) try writer.writeByte(' ');
-        if (mem.indexOfAny(u8, arg, " \t\n\"") == null) {
+        // An empty argument has to be written as "" or it disappears.
+        if (arg.len > 0 and mem.indexOfAny(u8, arg, " \t\n\"") == null) {
             try writer.writeAll(arg);
             continue;
         }
@@ -663,6 +664,14 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
     }
 
     return buf.toOwnedSliceSentinel(0);
+}
+
+test "windowsCreateCommandLine" {
+    const line = try windowsCreateCommandLine(testing.allocator, &.{
+        "a.exe", "", "b c", "d\"e", "f\\", "g h\\", "",
+    });
+    defer testing.allocator.free(line);
+    try testing.expectEqualStrings("a.exe \"\" \"b c\" \"d\\\"e\" f\\ \"g h\\\\\" \"\"", line);
 }
 
 test "createNullDelimitedEnvMap" {
@@ -905,6 +914,9 @@ test "Command: custom env vars" {
         .args = &.{ "C:\\Windows\\System32\\cmd.exe", "/C", "echo %VALUE%" },
         .stdout = stdout,
         .env = &env,
+        // WSL launches Windows test binaries from a UNC working directory,
+        // which cmd.exe rejects before evaluating the command.
+        .cwd = "C:\\Windows\\System32",
         .os_pre_exec = null,
         .rt_pre_exec = null,
         .rt_post_fork = null,

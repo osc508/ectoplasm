@@ -125,28 +125,33 @@ pub fn BlockingQueue(
                     .ns => |ns| {
                         self.not_full_waiters += 1;
                         defer self.not_full_waiters -= 1;
-                        self.cond_not_full.waitTimeout(
-                            io,
-                            &self.mutex,
-                            .{
-                                .duration = .{
-                                    .raw = .fromNanoseconds(ns),
-                                    .clock = .awake,
-                                },
+
+                        // Convert to an absolute deadline once so that
+                        // wakeups that find the queue still full (racing
+                        // producer) don't extend the total timeout.
+                        const deadline = (std.Io.Timeout{
+                            .duration = .{
+                                .raw = .fromNanoseconds(ns),
+                                .clock = .awake,
                             },
-                        ) catch |err| switch (err) {
-                            // The consumer may have made room just as the
-                            // deadline passed, so check below rather than
-                            // failing the push.
-                            error.Timeout => {},
-                            error.Canceled => return 0,
-                        };
+                        }).toDeadline(io);
+                        while (self.full()) {
+                            self.cond_not_full.waitTimeout(
+                                io,
+                                &self.mutex,
+                                deadline,
+                            ) catch |err| switch (err) {
+                                // The consumer may have made room just as
+                                // the deadline passed, so check below
+                                // rather than failing the push.
+                                error.Timeout => break,
+                                error.Canceled => return 0,
+                            };
+                        }
                     },
                 }
 
-                // A timed wait can wake or time out with the queue still
-                // full, the same way a forever wait can, and it doesn't
-                // retry.
+                // A timed wait can time out with the queue still full.
                 if (self.full()) return 0;
             }
 
@@ -272,6 +277,75 @@ test "timed push" {
 
     // Timed push should fail
     try testing.expectEqual(@as(Q.Size, 0), q.push(io, 2, .{ .ns = 1000 }));
+}
+
+test "timed push succeeds when a consumer frees space" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const Q = BlockingQueue(u64, 1);
+    const q = try Q.create(alloc);
+    defer q.destroy(alloc);
+
+    // Fill the queue so the timed push below has to wait.
+    try testing.expectEqual(@as(Q.Size, 1), q.push(io, 1, .{ .instant = {} }));
+
+    // Pop from another thread while we block on the push.
+    const thr = try std.Thread.spawn(.{}, struct {
+        fn run(queue: *Q) void {
+            const thr_io = std.testing.io;
+            std.Io.sleep(thr_io, .fromMilliseconds(10), .awake) catch {};
+            _ = queue.pop(thr_io);
+        }
+    }.run, .{q});
+    defer thr.join();
+
+    // Generous timeout so this can't flake under load.
+    try testing.expectEqual(
+        @as(Q.Size, 1),
+        q.push(io, 2, .{ .ns = 30 * std.time.ns_per_s }),
+    );
+}
+
+test "forever push survives spurious wakeups" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const Q = BlockingQueue(u64, 1);
+    const q = try Q.create(alloc);
+    defer q.destroy(alloc);
+
+    // Fill the queue so the push below blocks.
+    try testing.expectEqual(@as(Q.Size, 1), q.push(io, 1, .{ .instant = {} }));
+
+    const thr = try std.Thread.spawn(.{}, struct {
+        fn run(queue: *Q) void {
+            _ = queue.push(std.testing.io, 2, .{ .forever = {} });
+        }
+    }.run, .{q});
+
+    // Wait until the pusher is blocked on the condition variable. If we
+    // hold the mutex and see a waiter then the pusher has released the
+    // mutex inside the condition wait.
+    while (true) {
+        q.mutex.lockUncancelable(io);
+        const waiting = q.not_full_waiters == 1;
+        q.mutex.unlock(io);
+        if (waiting) break;
+        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    // Wake the pusher without making space. This mimics a wakeup with no
+    // available slot: the push must keep waiting rather than drop the value.
+    q.cond_not_full.signal(io);
+    std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+
+    // Make space; the blocked push must complete with our value.
+    try testing.expect(q.pop(io).? == 1);
+    thr.join();
+    try testing.expect(q.pop(io).? == 2);
 }
 
 test "forever push succeeds with competing producers" {

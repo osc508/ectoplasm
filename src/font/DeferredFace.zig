@@ -7,6 +7,7 @@
 const DeferredFace = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const fontconfig = @import("fontconfig");
 const macos = @import("macos");
@@ -26,7 +27,11 @@ fc: if (options.backend == .fontconfig_freetype) ?Fontconfig else void =
 ct: if (font.Discover == font.discovery.CoreText) ?CoreText else void =
     if (font.Discover == font.discovery.CoreText) null else {},
 
-/// Windows (FreeType directory scan)
+/// DirectWrite (Windows, used when backend is .freetype on Windows)
+dw: if (font.Discover == font.discovery.DirectWrite) ?DirectWriteFace else void =
+    if (font.Discover == font.discovery.DirectWrite) null else {},
+
+/// Windows (FreeType directory scan, used when backend is .freetype_windows)
 win: if (options.backend == .freetype_windows) ?Windows else void =
     if (options.backend == .freetype_windows) null else {},
 
@@ -111,6 +116,38 @@ pub const CoreText = struct {
     }
 };
 
+/// DirectWrite specific data. This is only present when building for Windows
+/// with the freetype backend.
+pub const DirectWriteFace = struct {
+    const dw = @import("directwrite.zig");
+
+    /// Allocator used to allocate the path (needed for cleanup).
+    alloc: Allocator,
+
+    /// The file path to the font file (UTF-8, null-terminated).
+    path: [:0]const u8,
+
+    /// The face index within the font file.
+    face_index: u32,
+
+    /// Variations to apply to this font.
+    variations: []const font.face.Variation,
+
+    /// The DirectWrite font object, retained for codepoint checks.
+    font_obj: *dw.IDWriteFont,
+
+    pub fn deinit(self: *DirectWriteFace) void {
+        self.font_obj.release();
+        self.alloc.free(self.path);
+        self.* = undefined;
+    }
+
+    /// Check if this font contains a glyph for the given codepoint.
+    pub fn hasCharacter(self: *const DirectWriteFace, codepoint: u32) bool {
+        return self.font_obj.hasCharacter(codepoint) catch false;
+    }
+};
+
 /// WebCanvas specific data. This is only present when building with canvas.
 pub const WebCanvas = struct {
     /// The allocator to use for fonts
@@ -131,7 +168,9 @@ pub const WebCanvas = struct {
 pub fn deinit(self: *DeferredFace) void {
     switch (options.backend) {
         .fontconfig_freetype => if (self.fc) |*fc| fc.deinit(),
-        .freetype => {},
+        .freetype => if (comptime builtin.target.os.tag == .windows) {
+            if (self.dw) |*d| d.deinit();
+        },
         .freetype_windows => if (self.win) |*w| w.deinit(),
         .web_canvas => if (self.wc) |*wc| wc.deinit(),
         .coretext,
@@ -219,9 +258,13 @@ pub fn load(
         .coretext_freetype => try self.loadCoreTextFreetype(lib, opts),
         .web_canvas => try self.loadWebCanvas(opts),
 
-        // Unreachable because we must be already loaded or have the
-        // proper configuration for one of the other deferred mechanisms.
-        .freetype => unreachable,
+        // On Windows with freetype backend, we use DirectWrite for discovery
+        // and FreeType for rendering. On other platforms, freetype has no
+        // discovery mechanism so reaching this is unreachable.
+        .freetype => if (comptime builtin.target.os.tag == .windows)
+            try self.loadDirectWrite(lib, opts)
+        else
+            unreachable,
     };
 }
 
@@ -318,6 +361,18 @@ fn loadWebCanvas(
 ) !Face {
     const wc = self.wc.?;
     return try .initNamed(wc.alloc, wc.font_str, opts, wc.presentation);
+}
+
+fn loadDirectWrite(
+    self: *DeferredFace,
+    lib: Library,
+    opts: font.face.Options,
+) !Face {
+    const dw_face = self.dw.?;
+    var face = try Face.initFile(lib, dw_face.path, @intCast(dw_face.face_index), opts);
+    errdefer face.deinit();
+    try face.setVariations(dw_face.variations, opts);
+    return face;
 }
 
 /// Returns true if this face can satisfy the given codepoint and
@@ -421,7 +476,9 @@ pub fn hasCodepoint(self: DeferredFace, cp: u32, p: ?Presentation) bool {
             return face.glyphIndex(cp) != null;
         },
 
-        .freetype => {},
+        .freetype => if (comptime builtin.target.os.tag == .windows) {
+            if (self.dw) |dw_face| return dw_face.hasCharacter(cp);
+        },
     }
 
     // This is unreachable because discovery mechanisms terminate, and

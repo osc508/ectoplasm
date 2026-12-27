@@ -372,6 +372,10 @@ pub const Action = union(Key) {
     /// Set the application window theme for this session.
     set_window_theme: WindowTheme,
 
+    /// Swap the target split with another one, which is chosen like the
+    /// target of goto_split but without wrapping around.
+    swap_split: GotoSplit,
+
     /// The tree that the program describes its interface with (OSC 508)
     /// changed, or the program has something to announce. The apprt should
     /// read them itself; this carries no payload.
@@ -451,6 +455,7 @@ pub const Action = union(Key) {
         move_tab_to_new_window,
         resize_window,
         set_window_theme,
+        swap_split,
         semantic_tree_changed,
 
         test "ghostty.h Action.Key" {
@@ -763,7 +768,7 @@ pub const InitialSize = extern struct {
             .{ .name = "GhosttyApprtInitialSize" },
         ),
 
-        .none => void,
+        .none, .win32 => void,
     };
 };
 

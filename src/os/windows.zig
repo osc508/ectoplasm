@@ -143,6 +143,12 @@ pub const exp = struct {
             lpPipeAttributes: ?*const SECURITY_ATTRIBUTES,
             nSize: DWORD,
         ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn SetConsoleCP(
+            wCodePageID: UINT,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn SetConsoleOutputCP(
+            wCodePageID: UINT,
+        ) callconv(.winapi) BOOL;
         pub extern "kernel32" fn CreatePseudoConsole(
             size: COORD,
             hInput: HANDLE,
@@ -195,6 +201,11 @@ pub const exp = struct {
         pub extern "kernel32" fn GetComputerNameA(
             lpBuffer: LPSTR,
             nSize: *DWORD,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn GetComputerNameExW(
+            name_type: enum(c_int) { netbios = 0, dns_hostname = 1, dns_fully_qualified = 3 },
+            buffer: LPWSTR,
+            size: *DWORD,
         ) callconv(.winapi) BOOL;
         /// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw
         pub extern "kernel32" fn GetTempPathW(
@@ -265,6 +276,13 @@ pub const exp = struct {
             lpBuffer: LPVOID,
             nNumberOfBytesToRead: DWORD,
             lpNumberOfBytesRead: ?*DWORD,
+            lpOverlapped: ?*OVERLAPPED,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn WriteFile(
+            hFile: HANDLE,
+            lpBuffer: [*]const u8,
+            nNumberOfBytesToWrite: DWORD,
+            lpNumberOfBytesWritten: ?*DWORD,
             lpOverlapped: ?*OVERLAPPED,
         ) callconv(.winapi) BOOL;
         /// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew

@@ -38,8 +38,9 @@ pub const StreamHandler = struct {
     renderer_mailbox: *renderer.Thread.Mailbox,
 
     /// A handle to wake up the renderer. This hints to the renderer that
-    /// a repaint should happen.
-    renderer_wakeup: xev.Async,
+    /// a repaint should happen. Pointer to the renderer thread's Async
+    /// (Windows IOCP requires this — see Termio.zig).
+    renderer_wakeup: *xev.Async,
 
     /// The response to use for ENQ requests. The memory is owned by
     /// whoever owns StreamHandler.
@@ -392,7 +393,7 @@ pub const StreamHandler = struct {
             .dcs_put => try self.dcsPut(value),
             .dcs_unhook => try self.dcsUnhook(),
             .apc_start => self.apc.start(),
-            .apc_end => try self.apcEnd(),
+            .apc_end => try self.apcEnd(value.terminated),
             .apc_put => self.apc.feed(self.alloc, value),
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
@@ -529,9 +530,14 @@ pub const StreamHandler = struct {
         }
     }
 
-    pub fn apcEnd(self: *StreamHandler) !void {
-        var result = self.apc.end() orelse return;
+    pub fn apcEnd(self: *StreamHandler, terminated: bool) !void {
+        var result = self.apc.endRequest() orelse return;
         defer result.deinit(self.alloc);
+
+        // CAN, SUB, or a new control sequence aborts the APC. Finalize the
+        // parser to release its allocations, but only execute commands that
+        // ended with a string terminator, as in the libghostty-vt handler.
+        if (!terminated) return;
 
         // log.warn("APC command: {}", .{result});
         switch (result) {
@@ -947,7 +953,7 @@ pub const StreamHandler = struct {
                 const pos = self.cursorReportPos();
 
                 var msg: termio.Message = .{ .write_small = .{} };
-                const resp = try std.fmt.bufPrint(&msg.write_small.data, "\x1B[?{};{};1R", .{
+                const resp = try std.mem.print(&msg.write_small.data, "\x1B[?{};{};1R", .{
                     pos.y + 1,
                     pos.x + 1,
                 });
@@ -1152,6 +1158,8 @@ pub const StreamHandler = struct {
         v: terminal.osc.Command.KittyClipboardProtocol,
     ) error{ OutOfMemory, WriteFailed }!void {
         const kitty_clipboard = terminal.kitty.clipboard;
+
+        if (kitty_clipboard.Metadata.isResponse(v.metadata)) return;
 
         // Decode and validate the metadata. Malformed structure drops
         // the packet without a response. Invalid decoded text on a write
@@ -1678,11 +1686,6 @@ pub const StreamHandler = struct {
             return;
         }
 
-        if (builtin.target.os.tag == .windows) {
-            log.warn("reportPwd unimplemented on windows", .{});
-            return;
-        }
-
         // Attempt to parse this file-style URI using options appropriate
         // for this OSC 7 context (e.g. kitty-shell-cwd expects the full,
         // unencoded path).
@@ -1702,16 +1705,19 @@ pub const StreamHandler = struct {
         }
 
         var host_buffer: [std.Io.net.HostName.max_len]u8 = undefined;
-        const host = osc7Host(uri, &host_buffer) catch |err| switch (err) {
-            error.UriMissingHost => {
-                log.warn("OSC 7 uri must contain a hostname: {}", .{err});
-                return;
-            },
-            error.NameTooLong => {
-                log.warn("failed to get full hostname for OSC 7 validation: {}", .{err});
-                return;
-            },
-        };
+        const host = if (builtin.target.os.tag == .windows and uri.host == null)
+            "localhost" // file:///C:/path is the standard local Windows file URI.
+        else
+            osc7Host(uri, &host_buffer) catch |err| switch (err) {
+                error.UriMissingHost => {
+                    log.warn("OSC 7 uri must contain a hostname: {}", .{err});
+                    return;
+                },
+                error.NameTooLong => {
+                    log.warn("failed to get full hostname for OSC 7 validation: {}", .{err});
+                    return;
+                },
+            };
 
         // OSC 7 is a little sketchy because anyone can send any value from
         // any host (such an SSH session). The best practice terminals follow
@@ -1735,7 +1741,11 @@ pub const StreamHandler = struct {
         var stack_alloc_buf: [1024]u8 = undefined;
         var stack_alloc: std.heap.BufferFirstAllocator = .init(&stack_alloc_buf, arena_alloc.allocator());
         defer arena_alloc.deinit();
-        const path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
+        const raw_path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
+        const path = if (builtin.target.os.tag == .windows)
+            (try osc7WindowsPath(stack_alloc.allocator(), raw_path)) orelse return
+        else
+            raw_path;
 
         log.debug("terminal pwd: {s}", .{path});
         try self.terminal.setPwd(path);
@@ -2095,6 +2105,120 @@ pub const StreamHandler = struct {
         self.surfaceMessageWriter(.{ .progress_report = report });
     }
 };
+
+test "app stream: cancelled or aborted APC commands have no effects" {
+    const testing = std.testing;
+    if (comptime !terminal.options.kitty_graphics or
+        !terminal.options.glyph_protocol) return error.SkipZigTest;
+
+    const cases = [_]struct {
+        request: []const u8,
+        kind: enum { kitty, glyph },
+    }{
+        .{
+            .request = "\x1b_Ga=t,f=24,s=1,v=1,i=7,q=2;AAAA",
+            .kind = .kitty,
+        },
+        .{
+            .request = "\x1b_25a1;r;cp=e0a0;reply=0;AAAAAAAAAAAAAA==",
+            .kind = .glyph,
+        },
+    };
+    for (cases) |case| {
+        // CAN and SUB cancel the string. An 8-bit CSI aborts it and
+        // starts a new sequence, which the next ESC can safely replace.
+        for ([_][]const u8{ "\x18", "\x1a", "\x9b" }) |ending| {
+            const input = try std.mem.concat(testing.allocator, u8, &.{ case.request, ending });
+            defer testing.allocator.free(input);
+
+            // Exercise both bulk processing and every read boundary.
+            for (0..input.len + 1) |split| {
+                var t = try terminal.Terminal.init(testing.io, testing.allocator, .{
+                    .cols = 10,
+                    .rows = 10,
+                });
+                defer t.deinit(testing.allocator);
+
+                var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+                defer mailbox.deinit(testing.allocator);
+                var wakeup = try xev.Async.init();
+                defer wakeup.deinit();
+                var mutex: std.Io.Mutex = .init;
+                mutex.lockUncancelable(global.io());
+                defer mutex.unlock(global.io());
+                var renderer_state: renderer.State = .{
+                    .mutex = &mutex,
+                    .terminal = &t,
+                };
+
+                var stream: StreamHandler.Stream = .init(.{
+                    .allocator = testing.allocator,
+                    .handler = .{
+                        .alloc = testing.allocator,
+                        .terminal = &t,
+                        .termio_mailbox = &mailbox,
+                        .renderer_state = &renderer_state,
+                        .renderer_wakeup = &wakeup,
+                        .size = undefined,
+                        .surface_mailbox = undefined,
+                        .renderer_mailbox = undefined,
+                        .enquiry_response = "",
+                        .osc_color_report_format = .none,
+                        .clipboard_write = .deny,
+                        .clipboard_write_limit = 0,
+                        .xt_checksum_report = false,
+                        .semantic_tree = .init(testing.allocator, .{}),
+                        .semantic_tree_enabled = false,
+                    },
+                });
+                defer stream.deinit();
+
+                stream.nextSlice(input[0..split]);
+                stream.nextSlice(input[split..]);
+                try testing.expect(t.screens.active.kitty_images.imageById(7) == null);
+                try testing.expect(!t.glyph_glossary.contains(0xE0A0));
+                try testing.expect(!stream.handler.termio_messaged);
+                try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+
+                // Cancellation must also reset the collector, allowing the
+                // next complete command to work normally.
+                stream.nextSlice(case.request);
+                stream.nextSlice("\x1b\\");
+                switch (case.kind) {
+                    .kitty => try testing.expect(t.screens.active.kitty_images.imageById(7) != null),
+                    .glyph => try testing.expect(t.glyph_glossary.contains(0xE0A0)),
+                }
+            }
+        }
+    }
+}
+
+/// Convert a local drive's file URI path to a native child-process directory.
+/// A remote terminal must not be able to make a future child open a UNC share
+/// or a Win32 device path by embedding it under a local URI authority.
+fn osc7WindowsPath(alloc: std.mem.Allocator, raw: []const u8) !?[]const u8 {
+    if (raw.len < 4 or raw[0] != '/' or !std.ascii.isAlphabetic(raw[1]) or
+        raw[2] != ':' or raw[3] != '/') return null;
+    if (!std.unicode.utf8ValidateSlice(raw)) return null;
+    for (raw) |c| if (std.ascii.isControl(c)) return null;
+    const path = try alloc.dupe(u8, raw[1..]);
+    std.mem.replaceScalar(u8, path, '/', '\\');
+    return path;
+}
+
+test "window lifecycle parity OSC 7 maps local Windows drive paths" {
+    const testing = std.testing;
+    const path = (try osc7WindowsPath(testing.allocator, "/D:/test #1/東京")).?;
+    defer testing.allocator.free(path);
+    try testing.expectEqualStrings("D:\\test #1\\東京", path);
+    for ([_][]const u8{ "/D:relative", "/tmp", "//server/share", "/\\\\?\\C:\\dir", "/C:/a\x00b" }) |raw| {
+        try testing.expectEqual(null, try osc7WindowsPath(testing.allocator, raw));
+    }
+    if (builtin.target.os.tag == .windows) {
+        try testing.expect(try internal_os.hostname.isLocal("LOCALHOST"));
+        try testing.expect(!try internal_os.hostname.isLocal("remote.invalid"));
+    }
+}
 
 /// Returns the raw (percent-decoded) host of an OSC 7 URI.
 ///

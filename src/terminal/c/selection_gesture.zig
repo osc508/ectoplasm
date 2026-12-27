@@ -767,6 +767,18 @@ fn instantFromNs(ns: u64) std.Io.Timestamp {
     return .fromNanoseconds(ns);
 }
 
+test "instantFromNs: timeSince round-trips nanoseconds" {
+    // Two C-API nanosecond timestamps 200 ms apart must measure as exactly
+    // 200 ms via the same durationTo path SelectionGesture.timeSince uses.
+    // Historically this guarded a Windows-only bug where std.time.Instant
+    // stored QPC ticks and repeat detection broke for libghostty-vt
+    // consumers; std.Io.Timestamp is plain nanoseconds on all platforms.
+    const start = instantFromNs(500_000_000);
+    const end = instantFromNs(700_000_000);
+    const elapsed_ns = start.durationTo(end).toNanoseconds();
+    try testing.expectEqual(@as(i64, 200_000_000), elapsed_ns);
+}
+
 test "selection gesture lifecycle and get" {
     var terminal: terminal_c.Terminal = null;
     try testing.expectEqual(Result.success, terminal_c.new(

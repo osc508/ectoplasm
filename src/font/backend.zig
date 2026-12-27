@@ -47,17 +47,19 @@ pub const Backend = enum {
         }
 
         if (target.os.tag == .windows) {
-            // Avoid fontconfig on Windows because its libxml2 dependency
-            // may not unpack due to symlinks. Use the FreeType-based
-            // Windows font-directory scanner for discovery. A future
-            // DirectWrite backend can replace this if needed.
-            return .freetype_windows;
+            // Use freetype for rendering on Windows. Font discovery is
+            // handled via DirectWrite in discovery.zig (see the .freetype
+            // + windows branch there). The upstream .freetype_windows
+            // backend (a simple file-scanner) remains available for users
+            // who want to opt out of DirectWrite.
+            return .freetype;
         }
 
         // macOS also supports "coretext_freetype" but there is no scenario
         // that is the default. It is only used by people who want to
         // self-compile Ghostty and prefer the freetype aesthetic.
-        return if (target.os.tag.isDarwin()) .coretext else .fontconfig_freetype;
+        if (target.os.tag.isDarwin()) return .coretext;
+        return .fontconfig_freetype;
     }
 
     // All the functions below can be called at comptime or runtime to

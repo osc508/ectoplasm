@@ -61,6 +61,13 @@ const min_resize_height_cells: u32 = 10;
 /// given time. `activate_key_table` calls after this are ignored.
 const max_active_key_tables = 8;
 
+/// How long a push to the renderer mailbox may block before we drop
+/// the message. These pushes happen on the GUI thread; if the renderer
+/// thread is wedged (e.g. blocked in a buffer swap after system sleep)
+/// an unbounded push would freeze the whole app, so we bound the wait
+/// and degrade to a dropped message instead.
+const mailbox_timeout_ns: u64 = 1 * std.time.ns_per_s;
+
 /// Unique ID used to identify this surface for IPC purposes. It is
 /// exposed to the commands running in surfaces as the environment variable
 /// GHOSTTY_SURFACE_ID. It must not be zero as zero is used to incicate a null
@@ -100,6 +107,16 @@ renderer_thread: rendererpkg.Thread,
 
 /// The actual thread
 renderer_thr: std.Thread,
+
+/// Set when deinit gave up waiting for a wedged surface thread (Windows
+/// only) and returned early without freeing any thread-reachable state.
+/// The apprt must then skip its own teardown of anything those threads
+/// can still touch, including the surface allocation itself.
+deinit_leaked: bool = false,
+
+/// Set when deinit starts. Threads of the surface that wait for room in the
+/// app's mailbox then give up (see `Mailbox.push`).
+closing: std.atomic.Value(bool) = .init(false),
 
 /// Mouse state.
 mouse: Mouse,
@@ -161,9 +178,19 @@ child_exited: bool = false,
 /// to let us know.
 focused: bool = true,
 
+/// False when the last focus push to the renderer mailbox was dropped
+/// (bounded push timed out on a full queue). Lets focusCallback bypass
+/// its equality guard so a repeated same-state call can re-deliver the
+/// focus state once the renderer recovers.
+renderer_focus_delivered: bool = true,
+
 /// Whether this surface may be visible. Unknown visibility is considered
 /// visible so reporting remains conservative.
 visible: bool = true,
+
+/// False when the last visibility push to the renderer mailbox was dropped.
+/// This lets a repeated same-state call retry once the renderer recovers.
+renderer_visibility_delivered: bool = true,
 
 /// Used to determine whether to continuously scroll.
 selection_scroll_active: bool = false,
@@ -204,6 +231,13 @@ pub const InputEffect = enum {
     /// the surface, runtime surface, etc. pointers may all be
     /// unsafe to use so exit immediately.
     closed,
+
+    /// The key should reach the pty, but Ghostty did not encode it because
+    /// the apprt encodes keys itself in Win32 Input Mode (DEC private mode
+    /// 9001), which only Windows honors (see encodeKey). The apprt must
+    /// write its own encoding. A key that an `ignore` binding dropped is
+    /// `ignored` instead, so the apprt writes nothing for it.
+    unencoded,
 };
 
 /// The search state for the surface.
@@ -239,6 +273,11 @@ const Mouse = struct {
 
     /// Gesture state for text selection.
     selection_gesture: terminal.SelectionGesture = .init,
+
+    /// The second press cell, retained until this double-click moves away.
+    /// The gesture's tracked anchor can still be the first press in a nearby
+    /// cell, so its dragged flag alone cannot identify stationary updates.
+    double_click_point: ?terminal.point.Coordinate = null,
 
     /// The last x/y sent for mouse reports.
     event_point: ?terminal.point.Coordinate = null,
@@ -281,6 +320,31 @@ pub const Keyboard = struct {
     /// length of a sequence.
     sequence_queued: std.ArrayList(termio.Message.WriteReq) = .empty,
 
+    /// The keys still down whose press `sequence_queued` holds (see
+    /// lastTriggerHash). Their releases are queued with their presses, so
+    /// the program receives both or neither.
+    sequence_pressed: std.ArrayList(u64) = .empty,
+
+    /// The keys whose press a dropped or completed sequence held, until
+    /// they are pressed again. The program never received their presses, so
+    /// their releases are not reported either. Pushing a key to
+    /// `sequence_pressed` reserves room here, so a sequence can always be
+    /// dropped.
+    sequence_dropped: std.ArrayList(u64) = .empty,
+
+    /// How many key sequences ended by writing their queued keys to the pty
+    /// (wrapping), even with no key queued, as for a dead key, which encodes
+    /// to nothing. An apprt that queues its own input or keeps its own state
+    /// for the keys of a sequence (see queueKeySequenceInput) compares this
+    /// across calls to learn whether the sequence was written or dropped.
+    sequence_flushes: usize = 0,
+
+    /// A key sequence started and has not ended in endKeySequence yet.
+    /// Unlike sequence_set, the binding that completes the sequence does not
+    /// clear it before its actions run, so a flush in those actions
+    /// (end_key_sequence) still counts as the sequence's.
+    sequence_active: bool = false,
+
     /// The stack of tables that is currently active. The first value
     /// in this is the first activated table (NOT the default keybinding set).
     ///
@@ -290,12 +354,33 @@ pub const Keyboard = struct {
         once: bool,
     }) = .empty,
 
-    /// The last handled binding. This is used to prevent encoding release
-    /// events for handled bindings. We only need to keep track of one because
+    /// The key of the last handled binding (see lastTriggerHash). This is
+    /// used to prevent encoding release events for handled bindings, until
+    /// the key is pressed again. We only need to keep track of one because
     /// at least at the time of writing this, its impossible for two keys of
     /// a combination to be handled by different bindings before the release
     /// of the prior (namely since you can't bind modifier-only).
     last_trigger: ?u64 = null,
+
+    /// The key that an ignore binding last dropped (see lastTriggerHash).
+    /// Its release is ignored as well, until the key is pressed again.
+    last_ignored: ?u64 = null,
+
+    /// Win32 Input Mode as an apprt that encodes keys itself in that mode
+    /// read it for the key event it is delivering, if it set this. The IO
+    /// thread can change the mode at any time, and an apprt prepares the
+    /// event for the encoder the mode selects, so encodeKey uses this reading
+    /// instead of reading the mode again. The apprt sets it around its
+    /// keyCallback call.
+    win32_input: ?bool = null,
+
+    pub fn deinit(self: *Keyboard, alloc: Allocator) void {
+        for (self.sequence_queued.items) |req| req.deinit();
+        self.sequence_queued.deinit(alloc);
+        self.sequence_pressed.deinit(alloc);
+        self.sequence_dropped.deinit(alloc);
+        self.table_stack.deinit(alloc);
+    }
 };
 
 /// The configuration that a surface has, this is copied from the main
@@ -306,6 +391,8 @@ const DerivedConfig = struct {
     /// For docs for these, see the associated config they are derived from.
     original_font_size: f32,
     keybind: configpkg.Keybinds,
+    bell: if (native_win32) @import("apprt/win32/Bell.zig").Settings else void,
+    palette_entries: if (native_win32) []const input.Command else void,
     abnormal_command_exit_runtime_ms: u32,
     clipboard_read: configpkg.ClipboardAccess,
     clipboard_write: configpkg.ClipboardAccess,
@@ -358,6 +445,9 @@ const DerivedConfig = struct {
         highlight: input.Link.Highlight,
     };
 
+    /// The Win32 palette reads the same effective surface configuration as keybindings.
+    const native_win32 = @import("build_config.zig").app_runtime == .win32;
+
     pub fn init(alloc_gpa: Allocator, config: *const configpkg.Config) !DerivedConfig {
         var arena = ArenaAllocator.init(alloc_gpa);
         errdefer arena.deinit();
@@ -387,6 +477,12 @@ const DerivedConfig = struct {
         return .{
             .original_font_size = config.@"font-size",
             .keybind = try config.keybind.clone(alloc),
+            .bell = if (comptime native_win32) try @import("apprt/win32/Bell.zig").Settings.init(alloc, config) else {},
+            .palette_entries = if (comptime native_win32) entries: {
+                const entries = try alloc.dupe(input.Command, config.@"command-palette-entry".value.items);
+                for (entries) |*command| command.* = try command.clone(alloc);
+                break :entries entries;
+            } else {},
             .abnormal_command_exit_runtime_ms = config.@"abnormal-command-exit-runtime",
             .clipboard_read = config.@"clipboard-read",
             .clipboard_write = config.@"clipboard-write",
@@ -531,7 +627,10 @@ pub fn init(
         &derived_config.font,
         font_size,
     );
-    errdefer app.font_grid_set.deref(font_grid_key);
+    // A startup callback can change the font and transfer the previous key
+    // to the renderer mailbox. Release the reference the surface still owns.
+    var owned_font_grid_key = &font_grid_key;
+    errdefer app.font_grid_set.deref(owned_font_grid_key.*);
 
     // Build our size struct which has all the sizes we need.
     const size: rendererpkg.Size = size: {
@@ -588,6 +687,7 @@ pub fn init(
         });
     };
     errdefer renderer_impl.deinit();
+    log.debug("renderer created", .{});
 
     // The mutex used to protect our renderer state.
     const mutex = try alloc.create(std.Io.Mutex);
@@ -608,6 +708,7 @@ pub fn init(
     var io_thread = try termio.Thread.init(alloc);
     errdefer io_thread.deinit();
 
+    log.debug("threads created, storing state...", .{});
     self.* = .{
         .id = id: {
             while (true) {
@@ -647,6 +748,9 @@ pub fn init(
         // lets us get the most likely correct color theme and so on.
         .config_conditional_state = app.config_conditional_state,
     };
+    owned_font_grid_key = &self.font_grid_key;
+
+    log.debug("state stored, initializing IO...", .{});
 
     // The command we're going to execute
     const command: ?configpkg.Command = command: {
@@ -685,6 +789,7 @@ pub fn init(
         };
 
         // Initialize our IO backend
+        log.debug("creating IO exec...", .{});
         var io_exec = try termio.Exec.init(alloc, .{
             .command = command,
             .env = env,
@@ -707,7 +812,6 @@ pub fn init(
         // Termio.init takes ownership of the config only on success.
         var io_config = try termio.Termio.DerivedConfig.init(alloc, config);
         errdefer io_config.deinit();
-
         try termio.Termio.init(&self.io, alloc, .{
             .size = size,
             .full_config = config,
@@ -715,7 +819,12 @@ pub fn init(
             .backend = .{ .exec = io_exec },
             .mailbox = io_mailbox,
             .renderer_state = &self.renderer_state,
-            .renderer_wakeup = render_thread.wakeup,
+            // Take the pointer from self (heap-stable), not from the
+            // local `render_thread`, because the latter goes out of
+            // scope when this function returns. xev.Async on Windows
+            // IOCP carries internal state, so the pointer must remain
+            // valid for the lifetime of the Termio.
+            .renderer_wakeup = &self.renderer_thread.wakeup,
             .renderer_mailbox = render_thread.mailbox,
             .surface_mailbox = .{ .surface = self, .app = app_mailbox },
         });
@@ -723,6 +832,8 @@ pub fn init(
     // Outside the block, IO has now taken ownership of our temporary state
     // so we can just defer this and not the subcomponents.
     errdefer self.io.deinit();
+
+    log.debug("IO initialized, reporting cell size...", .{});
 
     // Report initial cell size on surface creation
     _ = try rt_app.performAction(
@@ -757,6 +868,8 @@ pub fn init(
         .{&self.renderer_thread},
     );
     self.renderer_thr.setName(global.io(), "renderer") catch {};
+
+    log.debug("spawning IO thread...", .{});
 
     // Start our IO thread
     self.io_thr = try std.Thread.spawn(
@@ -826,22 +939,81 @@ pub fn init(
     app.first = false;
 }
 
-pub fn deinit(self: *Surface) void {
-    // Stop search thread
-    if (self.search) |*s| s.deinit();
+/// How long deinit waits for a surface thread to exit on Windows before
+/// treating it as wedged and leaking the surface instead of freeing it.
+const deinit_join_timeout_ms = 2_000;
 
-    // Stop rendering thread
-    {
-        self.renderer_thread.stop.notify() catch |err|
-            log.err("error notifying renderer thread to stop, may stall err={}", .{err});
-        self.renderer_thr.join();
+/// Join a surface thread, but on Windows give up after
+/// deinit_join_timeout_ms so a wedged renderer thread (e.g. blocked
+/// forever inside SwapBuffers) can't hang the GUI thread. Returns false
+/// if the thread did not exit in time; the caller must then leak all
+/// state the thread can reach. On non-Windows this is a plain join.
+fn joinBounded(thr: std.Thread) bool {
+    if (comptime builtin.target.os.tag != .windows) {
+        thr.join();
+        return true;
     }
 
+    // WAIT_OBJECT_0 (0) means the thread exited; anything else (timeout,
+    // abandoned, failure) is treated as wedged. Detach so the thread
+    // self-frees its std.Thread allocation if it ever unwedges.
+    const wait_result = internal_os.windows.exp.kernel32.WaitForSingleObject(
+        thr.getHandle(),
+        deinit_join_timeout_ms,
+    );
+    if (wait_result != 0) {
+        thr.detach();
+        return false;
+    }
+    thr.join(); // instant: the OS handle is already signaled
+    return true;
+}
+
+pub fn deinit(self: *Surface) void {
+    // The threads below can be waiting for room in the app's mailbox, which
+    // this thread will not make before they exit.
+    self.closing.store(true, .release);
+
+    // Stop search thread. Bounded like the joins below: the search
+    // thread pushes into the renderer mailbox, so a wedged renderer can
+    // stall it (for the push timeout per message) and an unbounded join
+    // here would hold up the GUI thread with it.
+    const search_ok = ok: {
+        const s = if (self.search) |*s| s else break :ok true;
+        s.state.stop.notify() catch |err| log.err(
+            "error notifying search thread to stop, may stall err={}",
+            .{err},
+        );
+        if (!joinBounded(s.thread)) break :ok false;
+        s.state.deinit();
+        break :ok true;
+    };
+
+    // Stop rendering thread
+    const renderer_ok = ok: {
+        self.renderer_thread.stop.notify() catch |err|
+            log.err("error notifying renderer thread to stop, may stall err={}", .{err});
+        if (!joinBounded(self.renderer_thr)) break :ok false;
+
+        // The render thread releases all GPU resources before exiting.
+        // CPU-side deinit no longer needs to rebind its GL context here.
+        break :ok true;
+    };
+
     // Stop our IO thread
-    {
+    const io_ok = ok: {
         self.io_thread.stop.notify() catch |err|
             log.err("error notifying io thread to stop, may stall err={}", .{err});
-        self.io_thr.join();
+        break :ok joinBounded(self.io_thr);
+    };
+
+    if (!renderer_ok or !io_ok or !search_ok) {
+        // A wedged thread can still dereference nearly all surface state
+        // (renderer impl, xev loop+mailbox, terminal, renderer_state.mutex,
+        // preedit, font grid atlas), so leak everything rather than free.
+        self.deinit_leaked = true;
+        log.err("surface thread wedged in deinit; leaking surface resources addr={x}", .{@intFromPtr(self)});
+        return;
     }
 
     // We need to deinit AFTER everything is stopped, since there are
@@ -863,9 +1035,7 @@ pub fn deinit(self: *Surface) void {
     }
 
     // Clean up our keyboard state
-    for (self.keyboard.sequence_queued.items) |req| req.deinit();
-    self.keyboard.sequence_queued.deinit(self.alloc);
-    self.keyboard.table_stack.deinit(self.alloc);
+    self.keyboard.deinit(self.alloc);
 
     // Clean up our font grid
     self.app.font_grid_set.deref(self.font_grid_key);
@@ -951,7 +1121,11 @@ pub fn activateInspector(self: *Surface) !void {
     }
 
     // Notify our components we have an inspector active
-    _ = self.renderer_thread.mailbox.push(global.io(), .{ .inspector = true }, .{ .forever = {} });
+    if (self.renderer_thread.mailbox.push(
+        global.io(),
+        .{ .inspector = true },
+        .{ .ns = mailbox_timeout_ns },
+    ) == 0) log.warn("renderer mailbox full, dropped inspector activation", .{});
     self.queueIo(.{ .inspector = true }, .unlocked);
 }
 
@@ -981,7 +1155,11 @@ pub fn deactivateInspector(self: *Surface) void {
     }
 
     // Notify our components we have deactivated inspector
-    _ = self.renderer_thread.mailbox.push(global.io(), .{ .inspector = false }, .{ .forever = {} });
+    if (self.renderer_thread.mailbox.push(
+        global.io(),
+        .{ .inspector = false },
+        .{ .ns = mailbox_timeout_ns },
+    ) == 0) log.warn("renderer mailbox full, dropped inspector deactivation", .{});
     self.queueIo(.{ .inspector = false }, .unlocked);
 
     // Deinit the inspector
@@ -1104,7 +1282,7 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
                 return;
             }
 
-            _ = try self.startClipboardRequest(.standard, .{ .osc_52_read = clipboard });
+            _ = try self.startClipboardRequest(clipboard, .{ .osc_52_read = clipboard });
         },
 
         .kitty_clipboard_read => |req| try self.kittyClipboardRead(req),
@@ -1526,46 +1704,65 @@ fn searchCallback_(
             const matches = try alloc.dupe(terminal.highlight.Flattened, matches_unowned);
             for (matches) |*m| m.* = try m.clone(alloc);
 
-            _ = self.renderer_thread.mailbox.push(
+            // Bounded push: a wedged renderer must not block the search
+            // thread forever, or Surface.deinit's search join stalls the
+            // GUI thread with it. On drop the renderer never took
+            // ownership of the arena, so free it here.
+            if (self.renderer_thread.mailbox.push(
                 global.io(),
                 .{ .search_viewport_matches = .{
                     .arena = arena,
                     .matches = matches,
                 } },
-                .forever,
-            );
+                .{ .ns = mailbox_timeout_ns },
+            ) == 0) {
+                log.warn("renderer mailbox full, dropped search matches", .{});
+                arena.deinit();
+                self.renderer_thread.wakeup.notify() catch {};
+                return;
+            }
             try self.renderer_thread.wakeup.notify();
         },
 
         .selected_match => |selected_| {
             if (selected_) |sel| {
+                // Send the selected index to the surface mailbox
+                _ = self.surfaceMailbox().push(
+                    .{ .search_selected = sel.idx },
+                    .forever,
+                );
+
                 // Copy the flattened match.
                 var arena: ArenaAllocator = .init(self.alloc);
                 errdefer arena.deinit();
                 const alloc = arena.allocator();
                 const match = try sel.highlight.clone(alloc);
 
-                _ = self.renderer_thread.mailbox.push(
+                // Bounded push, same rationale as viewport_matches; on
+                // drop the arena is still ours to free.
+                if (self.renderer_thread.mailbox.push(
                     global.io(),
                     .{ .search_selected_match = .{
                         .arena = arena,
                         .match = match,
                     } },
-                    .forever,
-                );
-
-                // Send the selected index to the surface mailbox
-                _ = self.surfaceMailbox().push(
-                    .{ .search_selected = sel.idx },
-                    .forever,
-                );
+                    .{ .ns = mailbox_timeout_ns },
+                ) == 0) {
+                    log.warn("renderer mailbox full, dropped selected search match", .{});
+                    arena.deinit();
+                    self.renderer_thread.wakeup.notify() catch {};
+                    return;
+                }
             } else {
-                // Reset our selected match
-                _ = self.renderer_thread.mailbox.push(
+                // Reset our selected match. Bounded push; no payload to
+                // free on drop.
+                if (self.renderer_thread.mailbox.push(
                     global.io(),
                     .{ .search_selected_match = null },
-                    .forever,
-                );
+                    .{ .ns = mailbox_timeout_ns },
+                ) == 0) {
+                    log.warn("renderer mailbox full, dropped selected match reset", .{});
+                }
 
                 // Reset the selected index
                 _ = self.surfaceMailbox().push(
@@ -1585,20 +1782,27 @@ fn searchCallback_(
         },
 
         // When we quit, tell our renderer to reset any search state.
+        // Bounded pushes: neither message owns memory (the arena below
+        // is empty), so a drop loses nothing but a redraw of highlights
+        // that a wedged renderer wasn't drawing anyway.
         .quit => {
-            _ = self.renderer_thread.mailbox.push(
+            if (self.renderer_thread.mailbox.push(
                 global.io(),
                 .{ .search_selected_match = null },
-                .forever,
-            );
-            _ = self.renderer_thread.mailbox.push(
+                .{ .ns = mailbox_timeout_ns },
+            ) == 0) {
+                log.warn("renderer mailbox full, dropped search reset", .{});
+            }
+            if (self.renderer_thread.mailbox.push(
                 global.io(),
                 .{ .search_viewport_matches = .{
                     .arena = .init(self.alloc),
                     .matches = &.{},
                 } },
-                .forever,
-            );
+                .{ .ns = mailbox_timeout_ns },
+            ) == 0) {
+                log.warn("renderer mailbox full, dropped search reset", .{});
+            }
             try self.renderer_thread.wakeup.notify();
 
             // Reset search totals in the surface
@@ -1625,13 +1829,14 @@ fn searchCallback_(
 ///
 /// The renderer state mutex MUST NOT be held.
 fn modsChanged(self: *Surface, mods: input.Mods) void {
+    const binding_mods = mods.binding();
     // The only place we keep track of mods currently is on the mouse.
-    // The mouse mods only contain binding modifiers since we don't
-    // want caps/num lock or sided modifiers to affect the mouse, so
-    // we compare binding mods too. Otherwise every key press with
-    // num lock on would look like a mods change.
-    if (!self.mouse.mods.equal(mods.binding())) {
-        self.mouse.mods = mods.binding();
+    if (!self.mouse.mods.equal(binding_mods)) {
+        // The mouse mods only contain binding modifiers since we don't
+        // want caps/num lock or sided modifiers to affect the mouse.
+        self.mouse.mods = binding_mods;
+        // A stationary pointer must be checked again when modifiers change.
+        self.mouse.link_point = null;
 
         // We also need to update the renderer so it knows if it should
         // highlight links. Additionally, mark the screen as dirty so
@@ -1655,6 +1860,67 @@ fn modsChanged(self: *Surface, mods: input.Mods) void {
     }
 }
 
+/// Update modifiers and link hover without encoding a key or changing the
+/// selection. The GUI thread must call this without the renderer mutex held.
+pub fn modifiersChangedCallback(self: *Surface, mods: input.Mods) !void {
+    const binding_mods = mods.binding();
+    if (self.mouse.mods.equal(binding_mods)) return;
+    self.modsChanged(binding_mods);
+    try self.mouseRefreshCaptureState();
+}
+
+/// Refresh pointer policy after modifiers or configured mouse capture change.
+/// The renderer mutex must not be held.
+fn mouseRefreshCaptureState(self: *Surface) !void {
+    const state = state: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+
+        self.renderer_state.mouse.mods = self.mouseModsWithCapture(self.mouse.mods);
+        self.renderer_state.terminal.flags.dirty.clear = true;
+        // Clear before asking the runtime for the cursor position. A missing
+        // or occluded native surface must never retain a stale link cursor.
+        try self.mouseClearLinkHover(self.mouse.over_link);
+        break :state .{
+            .shape = (SurfaceMouse{
+                .mouse_event = self.effectiveMouseEvent(),
+                .mouse_shape = self.io.terminal.mouse_shape,
+                .mods = self.mouse.mods,
+                .over_link = false,
+                .hidden = self.mouse.hidden,
+            }).modsToMouseShape(),
+            .hover_allowed = SurfaceMouse.linkHoverAllowed(
+                self.effectiveMouseEvent(),
+                self.mouse.mods,
+                self.mouseShiftCapture(false),
+            ),
+        };
+    };
+
+    try self.queueRender();
+    if (state.shape) |shape| {
+        _ = try self.rt_app.performAction(.{ .surface = self }, .mouse_shape, shape);
+    }
+    if (!state.hover_allowed) return;
+
+    const pos = self.rt_surface.getCursorPos() catch return;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    try self.mouseRefreshLinks(pos, self.posToViewport(pos.x, pos.y), false);
+}
+
+/// Clear native and renderer hover state. The renderer mutex must be held.
+fn mouseClearLinkHover(self: *Surface, over_link: bool) !void {
+    self.mouse.over_link = false;
+    self.mouse.link_point = null;
+    self.renderer_state.mouse.point = null;
+    if (!over_link) return;
+    self.io.terminal.screens.active.dirty.hyperlink_hover = true;
+    _ = try self.rt_app.performAction(.{ .surface = self }, .mouse_shape, self.io.terminal.mouse_shape);
+    _ = try self.rt_app.performAction(.{ .surface = self }, .mouse_over_link, .{ .url = "" });
+    try self.queueRender();
+}
+
 /// Call this with the mods a mouse event carries. They only differ from
 /// ours if we missed the key event that changed them: a release can go to
 /// another app after a global hotkey takes focus, or be held back while an
@@ -1667,8 +1933,7 @@ fn mouseModsChanged(self: *Surface, mods: input.Mods) !void {
     self.modsChanged(mods);
 
     if ((SurfaceMouse{
-        .physical_key = .unidentified,
-        .mouse_event = self.io.terminal.flags.mouse_event,
+        .mouse_event = self.effectiveMouseEvent(),
         .mouse_shape = self.io.terminal.mouse_shape,
         .mods = self.mouse.mods,
         .over_link = self.mouse.over_link,
@@ -1690,12 +1955,18 @@ fn mouseRefreshLinks(
     pos_vp: terminal.point.Coordinate,
     over_link: bool,
 ) !void {
-    // If the position is outside our viewport, do nothing
-    if (pos.x < 0 or pos.y < 0) return;
+    self.mouse.over_link = false;
+    self.renderer_state.mouse.point = null;
+
+    const hover_allowed = pos.x >= 0 and pos.y >= 0 and SurfaceMouse.linkHoverAllowed(
+        self.effectiveMouseEvent(),
+        self.mouse.mods,
+        self.mouseShiftCapture(false),
+    );
 
     // Update the last point that we checked for links so we don't
     // recheck if the mouse moves some pixels to the same point.
-    self.mouse.link_point = pos_vp;
+    self.mouse.link_point = if (hover_allowed) pos_vp else null;
 
     // We use an arena for everything below to make things easy to clean up.
     // In the case we don't do any allocs this is very cheap to setup
@@ -1708,6 +1979,7 @@ fn mouseRefreshLinks(
     // isn't a link OR if we shouldn't be showing links for some reason
     // (see further comments for cases).
     const link_: ?apprt.action.MouseOverLink, const preview: bool = link: {
+        if (!hover_allowed) break :link .{ null, false };
         // If we clicked and our mouse moved cells then we never
         // highlight links until the mouse is unclicked. This follows
         // standard macOS and Linux behavior where a click and drag cancels
@@ -1778,22 +2050,9 @@ fn mouseRefreshLinks(
         return;
     }
 
-    // No link, if we're previously over a link then we need to clear
-    // the over-link apprt state.
-    if (over_link) {
-        _ = try self.rt_app.performAction(
-            .{ .surface = self },
-            .mouse_shape,
-            self.io.terminal.mouse_shape,
-        );
-        _ = try self.rt_app.performAction(
-            .{ .surface = self },
-            .mouse_over_link,
-            .{ .url = "" },
-        );
-        try self.queueRender();
-        return;
-    }
+    try self.mouseClearLinkHover(over_link);
+    // This position was freshly checked, even if it contained no URL.
+    if (hover_allowed) self.mouse.link_point = pos_vp;
 }
 
 /// Called when our renderer health state changes.
@@ -1921,7 +2180,18 @@ pub fn updateConfig(
     termio_config_ptr.* = try termio.Termio.DerivedConfig.init(self.alloc, config);
     errdefer termio_config_ptr.deinit();
 
-    _ = self.renderer_thread.mailbox.push(global.io(), renderer_message, .{ .forever = {} });
+    if (self.renderer_thread.mailbox.push(
+        global.io(),
+        renderer_message,
+        .{ .ns = mailbox_timeout_ns },
+    ) == 0) {
+        log.warn("renderer mailbox full, dropped config change", .{});
+        renderer_message.deinit();
+
+        // Replace the message with one that owns no memory so that
+        // the errdefer above can't deinit twice if a later call fails.
+        renderer_message = .reset_cursor_blink;
+    }
     self.queueIo(.{
         .change_config = .{
             .alloc = self.alloc,
@@ -2003,6 +2273,7 @@ fn resizeWindow(
     self: *Surface,
     size: terminal.StreamAction.ResizeWindow,
 ) !void {
+    log.debug("program resize request rows={} columns={}", .{ size.rows, size.columns });
     if (!self.config.vt_window_resize_allowed) {
         log.info("resize_window requested, but disabled via config", .{});
         return;
@@ -2237,6 +2508,11 @@ fn resolvePathForOpening(
     self: *Surface,
     path: []const u8,
 ) Allocator.Error!?[]const u8 {
+    // URLs with schemes (https://, file://, etc.) are not file paths —
+    // don't try to resolve them. On Windows, std.fs.path.resolve can
+    // hit unreachable when given URL-like strings containing "://".
+    if (std.mem.indexOf(u8, path, "://") != null) return null;
+
     if (!std.fs.path.isAbsolute(path)) {
         const terminal_pwd = self.io.terminal.getPwd() orelse {
             return null;
@@ -2346,8 +2622,10 @@ fn clipboardWrite(self: *const Surface, data: []const u8, loc: apprt.Clipboard) 
     // characters outside the base64 alphabet is discarded entirely
     // (never partially decoded), while a missing-padding tail is
     // tolerated since OSC 52 has no way to report errors.
-    var buf = try self.alloc.allocSentinel(u8, simd.base64.maxLen(data), 0);
-    defer self.alloc.free(buf);
+    // A native clipboard permission dialog may close this surface.
+    const alloc = self.alloc;
+    var buf = try alloc.allocSentinel(u8, simd.base64.maxLen(data), 0);
+    defer alloc.free(buf);
     const decoded = simd.base64.decodeStrict(data, buf, .optional) catch {
         log.info("application sent invalid base64 data for OSC 52", .{});
         return;
@@ -2592,7 +2870,10 @@ fn setCellSize(self: *Surface, size: rendererpkg.CellSize) !void {
 pub fn setFontSize(self: *Surface, size: font.face.DesiredSize) !void {
     log.debug("set font size size={}", .{size.points});
 
-    // Update our font size so future changes work
+    // Update our font size so future changes work. Remember the old
+    // size so we can roll back if the renderer never accepts the new
+    // grid (dropped mailbox push below).
+    const old_font_size = self.font_size;
     self.font_size = size;
 
     // We need to build up a new font stack for this font size.
@@ -2609,15 +2890,31 @@ pub fn setFontSize(self: *Surface, size: font.face.DesiredSize) !void {
     });
 
     // Notify our render thread of the new font stack. The renderer
-    // MUST accept the new font grid and deref the old.
-    _ = self.renderer_thread.mailbox.push(global.io(), .{
+    // MUST accept the new font grid and deref the old. If the mailbox
+    // is full we drop the message, release our new ref so the renderer
+    // keeps its (still-reffed) old grid with consistent accounting, and
+    // roll back the font size and cell size committed above so the
+    // terminal/PTY layout doesn't diverge from the grid the renderer
+    // keeps drawing with.
+    if (self.renderer_thread.mailbox.push(global.io(), .{
         .font_grid = .{
             .grid = font_grid,
             .set = &self.app.font_grid_set,
             .old_key = self.font_grid_key,
             .new_key = font_grid_key,
         },
-    }, .{ .forever = {} });
+    }, .{ .ns = mailbox_timeout_ns }) == 0) {
+        log.warn("renderer mailbox full, dropped font grid change", .{});
+        self.app.font_grid_set.deref(font_grid_key);
+        self.font_size = old_font_size;
+        self.setCellSize(.{
+            .width = self.font_metrics.cell_width,
+            .height = self.font_metrics.cell_height,
+        }) catch |err| {
+            log.warn("error rolling back cell size err={}", .{err});
+        };
+        return;
+    }
 
     // Once we've sent the key we can replace our key
     self.font_grid_key = font_grid_key;
@@ -2625,6 +2922,19 @@ pub fn setFontSize(self: *Surface, size: font.face.DesiredSize) !void {
 
     // Schedule render which also drains our mailbox
     self.queueRender() catch unreachable;
+}
+
+pub fn setBackgroundOpacityOverride(self: *Surface, value: ?f64) !void {
+    if (self.renderer_thread.mailbox.push(
+        global.io(),
+        .{ .background_opacity_override = value },
+        .{ .ns = mailbox_timeout_ns },
+    ) == 0) {
+        self.queueRender() catch {};
+        return error.RendererMailboxFull;
+    }
+
+    try self.queueRender();
 }
 
 /// This queues a render operation with the renderer thread. The render
@@ -2912,53 +3222,15 @@ pub fn keyCallback(
         self.hideMouse();
     }
 
-    // If our mouse modifiers change we may need to change our
-    // link highlight state. The mouse mods are binding mods only,
-    // see modsChanged.
-    if (!self.mouse.mods.equal(event.mods.binding())) mouse_mods: {
-        // Update our modifiers, this will update mouse mods too
-        self.modsChanged(event.mods);
-
-        // We only refresh links if
-        // 1. mouse reporting is off
-        // OR
-        // 2. mouse reporting is on and we are not reporting shift to the terminal
-        if (self.io.terminal.flags.mouse_event == .none or
-            (self.mouse.mods.shift and !self.mouseShiftCapture(false)))
-        {
-            // Refresh our link state
-            const pos = self.rt_surface.getCursorPos() catch break :mouse_mods;
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            self.mouseRefreshLinks(
-                pos,
-                self.posToViewport(pos.x, pos.y),
-                self.mouse.over_link,
-            ) catch |err| {
-                log.warn("failed to refresh links err={}", .{err});
-                break :mouse_mods;
-            };
-        } else if (self.io.terminal.flags.mouse_event != .none and !self.mouse.mods.shift) {
-            // If we have mouse reports on and we don't have shift pressed, we reset state
-            _ = try self.rt_app.performAction(
-                .{ .surface = self },
-                .mouse_shape,
-                self.io.terminal.mouse_shape,
-            );
-            _ = try self.rt_app.performAction(
-                .{ .surface = self },
-                .mouse_over_link,
-                .{ .url = "" },
-            );
-            try self.queueRender();
-        }
-    }
+    self.modifiersChangedCallback(event.mods) catch |err| {
+        log.warn("failed to refresh modifier link state err={}", .{err});
+    };
 
     // Process the cursor state logic. This will update the cursor shape if
     // needed, depending on the key state.
     if ((SurfaceMouse{
         .physical_key = event.key,
-        .mouse_event = self.io.terminal.flags.mouse_event,
+        .mouse_event = self.effectiveMouseEvent(),
         .mouse_shape = self.io.terminal.mouse_shape,
         .mods = self.mouse.mods,
         .over_link = self.mouse.over_link,
@@ -2994,28 +3266,59 @@ pub fn keyCallback(
 
     // Encode and send our key. If we didn't encode anything, then we
     // return the effect as ignored.
-    if (try self.encodeKey(
+    const write_req = switch (try self.encodeKey(
         event,
         if (insp_ev) |*ev| ev else null,
-    )) |write_req| {
-        // If our process is exited and we press a key that results in
-        // an encoded value, we close the surface. We want to eventually
-        // move this behavior to the apprt probably.
-        if (self.child_exited) {
-            write_req.deinit();
-            self.close();
-            return .closed;
-        }
+    )) {
+        .write => |v| v,
+        .none => return .ignored,
+        // The apprt encodes the key itself in Win32 Input Mode and writes
+        // it, so a keypress other than a modifier or a lock key is typing,
+        // as an encoded one is. The legacy encoding writes nothing for
+        // those. A key-up is not typing either: the apprt writes key-ups as
+        // well, but the legacy encoding sends none, and the key-up of the
+        // key that ended the child must not close a surface that
+        // wait-after-command keeps open.
+        .apprt => {
+            const typing = switch (event.key) {
+                .caps_lock, .num_lock, .scroll_lock => false,
+                else => !event.key.modifier(),
+            };
+            if (event.action == .release or !typing) return .unencoded;
 
-        self.queueIo(switch (write_req) {
-            .small => |v| .{ .write_small = v },
-            .stable => |v| .{ .write_stable = v },
-            .alloc => |v| .{ .write_alloc = v },
-        }, .unlocked);
-    } else {
-        // No valid request means that we didn't encode anything.
-        return .ignored;
+            if (self.child_exited) {
+                self.close();
+                return .closed;
+            }
+
+            // The apprt scrolls to the bottom when it writes the key (see
+            // scrollToBottomOnKeystroke).
+            if (self.config.selection_clear_on_typing or
+                event.key == .escape)
+            {
+                self.renderer_state.mutex.lockUncancelable(global.io());
+                defer self.renderer_state.mutex.unlock(global.io());
+                try self.clearSelection();
+            }
+
+            return .unencoded;
+        },
+    };
+
+    // If our process is exited and we press a key that results in
+    // an encoded value, we close the surface. We want to eventually
+    // move this behavior to the apprt probably.
+    if (self.child_exited) {
+        write_req.deinit();
+        self.close();
+        return .closed;
     }
+
+    self.queueIo(switch (write_req) {
+        .small => |v| .{ .write_small = v },
+        .stable => |v| .{ .write_stable = v },
+        .alloc => |v| .{ .write_alloc = v },
+    }, .unlocked);
 
     // If our event is any keypress that isn't a modifier and we generated
     // some data to send to the pty, then we move the viewport down to the
@@ -3036,6 +3339,25 @@ pub fn keyCallback(
     return .consumed;
 }
 
+/// Apply `scroll-to-bottom = keystroke` for input an apprt wrote to the
+/// pty directly instead of through keyCallback's encoder (for example the
+/// Win32 apprt's Win32 Input Mode sequences).
+pub fn scrollToBottomOnKeystroke(self: *Surface) void {
+    if (!self.config.scroll_to_bottom.keystroke) return;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    self.scrollToBottom() catch |err| {
+        log.warn("failed to scroll to bottom after keystroke err={}", .{err});
+    };
+}
+
+/// Apply `mouse-hide-while-typing` to typed text that an apprt wrote to the
+/// pty itself, as the Win32 apprt does in Win32 Input Mode. keyCallback hides
+/// the mouse only for a key event that carries the text.
+pub fn hideMouseWhileTyping(self: *Surface) void {
+    if (self.config.mouse_hide_while_typing) self.hideMouse();
+}
+
 /// Maybe handles a binding for a given event and if so returns the effect.
 /// Returns null if the event is not handled in any way and processing should
 /// continue.
@@ -3048,8 +3370,9 @@ fn maybeHandleBinding(
         // Release events never trigger a binding but we need to check if
         // we consumed the press event so we don't encode the release.
         .release => {
+            const hash = lastTriggerHash(event);
             if (self.keyboard.last_trigger) |last| {
-                if (last == event.bindingHash()) {
+                if (last == hash) {
                     // We don't reset the last trigger on release because
                     // an apprt may send multiple release events for a single
                     // press event.
@@ -3057,11 +3380,48 @@ fn maybeHandleBinding(
                 }
             }
 
+            // An ignored key's release is ignored too.
+            if (self.keyboard.last_ignored) |last| {
+                if (last == hash) return .ignored;
+            }
+
+            // The pending sequence holds this key's press, so it holds the
+            // release with it.
+            const pressed = &self.keyboard.sequence_pressed;
+            if (std.mem.indexOfScalar(u64, pressed.items, hash)) |i| {
+                switch (try self.encodeKey(event, insp_ev)) {
+                    .write => |req| self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
+                        req.deinit();
+                        return err;
+                    },
+                    .none, .apprt => {},
+                }
+                _ = pressed.swapRemove(i);
+                return .consumed;
+            }
+
+            // The program never received this key's press.
+            if (std.mem.indexOfScalar(u64, self.keyboard.sequence_dropped.items, hash) != null) {
+                return .consumed;
+            }
+
             return null;
         },
 
-        // Carry on processing.
-        .press, .repeat => {},
+        // A new key-down of a bound, ignored or dropped key is reported
+        // unless a binding takes it too, so its release is reported again.
+        // Then carry on processing.
+        .press, .repeat => {
+            const hash = lastTriggerHash(event);
+            if (self.keyboard.last_trigger) |last| {
+                if (last == hash) self.keyboard.last_trigger = null;
+            }
+            if (self.keyboard.last_ignored) |last| {
+                if (last == hash) self.keyboard.last_ignored = null;
+            }
+            const dropped = &self.keyboard.sequence_dropped;
+            if (std.mem.indexOfScalar(u64, dropped.items, hash)) |i| _ = dropped.swapRemove(i);
+        },
     }
 
     // Find an entry in the keybind set that matches our event.
@@ -3082,6 +3442,7 @@ fn maybeHandleBinding(
             // invalid sequence handling to ignore it.
             if (self.catchAllIsIgnore()) {
                 self.endKeySequence(.drop, .retain);
+                self.keyboard.last_ignored = lastTriggerHash(event);
                 return .ignored;
             }
 
@@ -3124,16 +3485,29 @@ fn maybeHandleBinding(
         .leader => |set| {
             // Store this event so that we can drain and encode on invalid.
             // We don't need to cap this because it is naturally capped by
-            // the config validation.
-            if (try self.encodeKey(event, insp_ev)) |req| {
-                self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
-                    req.deinit();
-                    return err;
-                };
+            // the config validation. In Win32 Input Mode the core encodes
+            // nothing, and the Win32 apprt queues its own encoding of this
+            // event with queueKeySequenceInput.
+            switch (try self.encodeKey(event, insp_ev)) {
+                .write => |req| {
+                    errdefer req.deinit();
+                    // Room to hold this key's release with its press, and
+                    // to drop both.
+                    const pressed = &self.keyboard.sequence_pressed;
+                    try pressed.ensureUnusedCapacity(self.alloc, 1);
+                    try self.keyboard.sequence_dropped.ensureUnusedCapacity(
+                        self.alloc,
+                        pressed.items.len + 1,
+                    );
+                    try self.keyboard.sequence_queued.append(self.alloc, req);
+                    pressed.appendAssumeCapacity(lastTriggerHash(event));
+                },
+                .none, .apprt => {},
             }
 
             // Setup the next set we'll look at only after all fallible work.
             self.keyboard.sequence_set = set;
+            self.keyboard.sequence_active = true;
 
             // Start or continue our key sequence
             _ = self.rt_app.performAction(
@@ -3176,6 +3550,31 @@ fn maybeHandleBinding(
     // Setup our actions
     const actions = leaf.actionsSlice();
 
+    // A closing action can free this surface, after which nothing may
+    // touch it, so a sequence that ends in one ends before it is performed.
+    // The surface can also stay open, as when the action closes other tabs
+    // or the user cancels a close confirmation. The sequence's keys wait
+    // aside until the action is performed, which drops them.
+    const closing = for (actions) |action| {
+        if (closingAction(action)) break true;
+    } else false;
+    const alloc = self.alloc;
+    var closing_sequence: std.ArrayList(termio.Message.WriteReq) = .empty;
+    defer {
+        for (closing_sequence.items) |req| req.deinit();
+        closing_sequence.deinit(alloc);
+    }
+    var closing_dropped: usize = 0;
+    if (closing) {
+        std.mem.swap(
+            std.ArrayList(termio.Message.WriteReq),
+            &closing_sequence,
+            &self.keyboard.sequence_queued,
+        );
+        closing_dropped = self.keyboard.sequence_dropped.items.len;
+        self.endKeySequence(.drop, .retain);
+    }
+
     // Attempt to perform the action
     log.debug("key event binding flags={} action={any}", .{
         leaf.flags,
@@ -3215,10 +3614,10 @@ fn maybeHandleBinding(
         // If we performed an action and it was a closing action,
         // our "self" pointer is not safe to use anymore so we need to
         // just exit immediately.
-        for (actions) |action| if (closingAction(action)) {
+        if (closing) {
             log.debug("key binding is a closing binding, halting key event processing", .{});
             return .closed;
-        };
+        }
 
         // If our action was "ignore" then we return the special input
         // effect of "ignored".
@@ -3226,8 +3625,24 @@ fn maybeHandleBinding(
             // If we're in a sequence, clear it.
             self.endKeySequence(.drop, .retain);
 
+            self.keyboard.last_ignored = lastTriggerHash(event);
             return .ignored;
         };
+    }
+
+    // A closing binding that was not performed leaves the surface open and
+    // its sequence's keys, including the keys still down, to the handling
+    // below.
+    if (closing and !performed) {
+        std.mem.swap(
+            std.ArrayList(termio.Message.WriteReq),
+            &closing_sequence,
+            &self.keyboard.sequence_queued,
+        );
+        const dropped = &self.keyboard.sequence_dropped;
+        const start = @min(closing_dropped, dropped.items.len);
+        try self.keyboard.sequence_pressed.appendSlice(self.alloc, dropped.items[start..]);
+        dropped.shrinkRetainingCapacity(start);
     }
 
     // If we have the performable flag and the action was not performed,
@@ -3249,7 +3664,7 @@ fn maybeHandleBinding(
         self.endKeySequence(.drop, .retain);
 
         // Store our last trigger so we don't encode the release event
-        self.keyboard.last_trigger = event.bindingHash();
+        self.keyboard.last_trigger = lastTriggerHash(event);
 
         if (insp_ev) |ev| {
             ev.binding = self.alloc.dupe(
@@ -3271,6 +3686,16 @@ fn maybeHandleBinding(
     self.endKeySequence(.flush, .retain);
 
     return null;
+}
+
+/// Identifies the key of an event for `Keyboard.last_trigger`. Unlike
+/// KeyEvent.bindingHash, it omits the modifiers, which can be released
+/// before the key.
+fn lastTriggerHash(event: input.KeyEvent) u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    std.hash.autoHash(&hasher, event.key);
+    std.hash.autoHash(&hasher, event.unshifted_codepoint);
+    return hasher.final();
 }
 
 fn deactivateAllKeyTables(self: *Surface) !bool {
@@ -3325,6 +3750,33 @@ fn catchAllIsIgnore(self: *Surface) bool {
     };
 }
 
+/// Whether a key sequence is in progress. Its keys are held until a binding
+/// completes the sequence or another key abandons it.
+pub fn keySequencePending(self: *const Surface) bool {
+    return self.keyboard.sequence_set != null;
+}
+
+/// Hold input that the apprt encoded itself for a key of the pending key
+/// sequence, after the input already held for earlier keys. It is written
+/// to the pty or discarded with the rest of the sequence, exactly like the
+/// core's own encodings.
+///
+/// This is for keys the core does not encode: the Win32 apprt writes Win32
+/// Input Mode records itself (see encodeKey).
+pub fn queueKeySequenceInput(self: *Surface, data: []const u8) Allocator.Error!void {
+    assert(self.keySequencePending());
+    const req: termio.Message.WriteReq = try .init(self.alloc, data);
+    errdefer req.deinit();
+    try self.keyboard.sequence_queued.append(self.alloc, req);
+}
+
+/// A count that changes whenever the input held for a key sequence is
+/// written to the pty. When no key sequence is pending and the count is
+/// unchanged since input was queued, that input was discarded.
+pub fn keySequenceFlushes(self: *const Surface) usize {
+    return self.keyboard.sequence_flushes;
+}
+
 const KeySequenceQueued = enum { flush, drop };
 const KeySequenceMemory = enum { retain, free };
 
@@ -3352,18 +3804,36 @@ fn endKeySequence(
     // No matter what we clear our current sequence set. This restores
     // the set we look at to the root set.
     self.keyboard.sequence_set = null;
+    const active = self.keyboard.sequence_active;
+    self.keyboard.sequence_active = false;
+    if (action == .flush and (active or self.keyboard.sequence_queued.items.len > 0)) {
+        self.keyboard.sequence_flushes +%= 1;
+    }
+
+    // The keys still down whose press the sequence held. After a flush the
+    // program has their presses, so their releases are reported as usual.
+    // After a drop it never will, so their releases are dropped as well.
+    if (action == .drop) self.keyboard.sequence_dropped.appendSliceAssumeCapacity(
+        self.keyboard.sequence_pressed.items,
+    );
+    switch (mem) {
+        .free => self.keyboard.sequence_pressed.clearAndFree(self.alloc),
+        .retain => self.keyboard.sequence_pressed.clearRetainingCapacity(),
+    }
 
     // If we have no queued data, there is nothing else to do.
     if (self.keyboard.sequence_queued.items.len == 0) return;
 
     // Run the proper action first
     switch (action) {
-        .flush => for (self.keyboard.sequence_queued.items) |write_req| {
-            self.queueIo(switch (write_req) {
-                .small => |v| .{ .write_small = v },
-                .stable => |v| .{ .write_stable = v },
-                .alloc => |v| .{ .write_alloc = v },
-            }, .unlocked);
+        .flush => {
+            for (self.keyboard.sequence_queued.items) |write_req| {
+                self.queueIo(switch (write_req) {
+                    .small => |v| .{ .write_small = v },
+                    .stable => |v| .{ .write_stable = v },
+                    .alloc => |v| .{ .write_alloc = v },
+                }, .unlocked);
+            }
         },
 
         .drop => for (self.keyboard.sequence_queued.items) |req| req.deinit(),
@@ -3376,13 +3846,43 @@ fn endKeySequence(
     }
 }
 
-/// Encodes the key event into a write request. The write request will
-/// always copy or allocate so the caller can safely free the event.
+/// The result of encodeKey.
+const KeyEncoding = union(enum) {
+    /// The encoded key. The write request always copies or allocates, so
+    /// the caller can safely free the event.
+    write: termio.Message.WriteReq,
+
+    /// The key encodes to nothing.
+    none,
+
+    /// Win32 Input Mode is on, so the apprt encodes the key itself (see
+    /// InputEffect.unencoded). This comes from the same read of the mode
+    /// that silenced the core encoder, so every key has exactly one encoder.
+    apprt,
+};
+
+/// Encodes the key event into a write request.
 fn encodeKey(
     self: *Surface,
     event: input.KeyEvent,
     insp_ev: ?*inspectorpkg.KeyEvent,
-) !?termio.Message.WriteReq {
+) !KeyEncoding {
+    // On Windows, Win32 Input Mode (DEC mode 9001) is exclusive: the
+    // apprt encodes every key event as `\x1b[Vk;Sc;Uc;Kd;Cs;Rc_`, and
+    // the core key encoder must stay silent. Otherwise kitty-kbd /
+    // modifyOtherKeys / legacy CSI output would race the apprt's
+    // sequence and the receiving app would see *only* the core encoding
+    // (since the apprt path here returns `.consumed`, never sending the
+    // Win32 Input Mode bytes). This bit users on JIS layout in Claude
+    // Code as `shift+5` arriving as `5`: kitty-kbd encoded `digit_5+
+    // shift` to a non-Uc sequence, the apprt path was suppressed, and
+    // Claude saw `5`.
+    //
+    // The gate is comptime-Windows-only so that an app on Linux/macOS
+    // erroneously enabling mode 9001 cannot silently drop keystrokes:
+    // those apprts have no Win32 Input Mode emitter to fall back to.
+    if (self.win32InputMode()) return .apprt;
+
     const write_req: termio.Message.WriteReq = req: {
         // Build our encoding options, which requires the lock.
         const encoding_opts = self.encodeKeyOpts();
@@ -3400,7 +3900,7 @@ fn encodeKey(
             const written = writer.buffered();
 
             // Special-case: we did nothing.
-            if (written.len == 0) return null;
+            if (written.len == 0) return .none;
 
             break :req .{ .small = .{
                 .data = data,
@@ -3448,7 +3948,19 @@ fn encodeKey(
         ev.pty = copy;
     }
 
-    return write_req;
+    return .{ .write = write_req };
+}
+
+/// Whether Win32 Input Mode makes the apprt the key encoder, which keeps
+/// the core key encoder silent. Only Windows honors the mode (see encodeKey).
+/// The apprt's own reading for the event it delivers comes first (see
+/// Keyboard.win32_input), so the two never disagree.
+fn win32InputMode(self: *Surface) bool {
+    if (comptime builtin.target.os.tag != .windows) return false;
+    if (self.keyboard.win32_input) |mode| return mode;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.modes.get(.win32_input);
 }
 
 fn encodeKeyOpts(self: *const Surface) input.key_encode.Options {
@@ -3495,27 +4007,37 @@ pub fn occlusionCallback(self: *Surface, visible: bool) !void {
     defer crash.sentry.thread_state = null;
 
     // Avoid duplicate renderer and visibility reports.
-    if (self.visible == visible) return;
-    self.visible = visible;
+    if (self.visible == visible and self.renderer_visibility_delivered) return;
 
-    // Update the terminal state for synchronous queries, then notify the IO
-    // thread so it can emit a mode 2033 report when enabled.
-    self.renderer_state.mutex.lockUncancelable(global.io());
-    self.io.terminal.flags.visible = visible;
-    const report_visibility = self.io.terminal.modes.get(.report_visibility);
-    self.renderer_state.mutex.unlock(global.io());
-    if (report_visibility) {
-        self.queueIo(.{ .visibility_report = .{
-            .visible = visible,
-            .force = false,
-        } }, .unlocked);
+    // Only update and report terminal visibility when the logical state
+    // changes. A repeated call may still need to retry a dropped renderer
+    // mailbox message.
+    if (self.visible != visible) {
+        self.visible = visible;
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        self.io.terminal.flags.visible = visible;
+        const report_visibility = self.io.terminal.modes.get(.report_visibility);
+        self.renderer_state.mutex.unlock(global.io());
+        if (report_visibility) {
+            self.queueIo(.{ .visibility_report = .{
+                .visible = visible,
+                .force = false,
+            } }, .unlocked);
+        }
     }
 
-    _ = self.renderer_thread.mailbox.push(global.io(), .{
+    self.renderer_visibility_delivered = self.renderer_thread.mailbox.push(global.io(), .{
         .visible = visible,
-    }, .{ .forever = {} });
-
+    }, .{ .ns = mailbox_timeout_ns }) != 0;
     try self.queueRender();
+
+    // Surface the drop to the apprt: producers that dedupe visibility
+    // (win32 setVisible) must know the state was NOT delivered so they
+    // can retry on the next call instead of latching it as sent.
+    if (!self.renderer_visibility_delivered) {
+        log.warn("renderer mailbox full, dropped visibility change", .{});
+        return error.MailboxFull;
+    }
 }
 
 pub fn focusCallback(self: *Surface, focused: bool) !void {
@@ -3527,14 +4049,26 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
     // the first surface created.
     if (focused) self.app.focusSurface(self);
 
-    // If our focus state is unchanged we do nothing else.
-    if (self.focused == focused) return;
+    // If our focus state is unchanged we do nothing else — unless the
+    // last focus push was dropped, in which case a same-state call is
+    // our retry opportunity.
+    if (self.focused == focused and self.renderer_focus_delivered) return;
     self.focused = focused;
 
     // Notify our render thread of the new state
-    _ = self.renderer_thread.mailbox.push(global.io(), .{
+    self.renderer_focus_delivered = self.renderer_thread.mailbox.push(global.io(), .{
         .focus = focused,
-    }, .{ .forever = {} });
+    }, .{ .ns = mailbox_timeout_ns }) != 0;
+    if (!self.renderer_focus_delivered) {
+        log.warn("renderer mailbox full, dropped focus change", .{});
+    }
+
+    // Wake the renderer so it drains the mailbox. Without this, an
+    // unfocused renderer (cursor blink timer canceled in Thread.zig
+    // setFocus path) has no wake source, and successive focus pushes
+    // accumulate until the 64-slot mailbox fills and further pushes
+    // stall for the push timeout and drop.
+    try self.queueRender();
 
     if (!focused) unfocused: {
         // If we lost focus and we have a keypress, then we want to send a key
@@ -3879,8 +4413,15 @@ pub fn contentScaleCallback(self: *Surface, content_scale: apprt.ContentScale) !
 /// Returns true if mouse reporting is enabled both in the config and
 /// the terminal state.
 fn isMouseReporting(self: *const Surface) bool {
-    return self.config.mouse_reporting and
-        self.io.terminal.flags.mouse_event != .none;
+    return self.effectiveMouseEvent() != .none;
+}
+
+/// Apply the user's reporting preference before resolving mouse UI policy.
+fn effectiveMouseEvent(self: *const Surface) terminal.MouseEvent {
+    return if (self.config.mouse_reporting)
+        self.io.terminal.flags.mouse_event
+    else
+        .none;
 }
 
 pub fn mouseReportingActive(self: *Surface) bool {
@@ -3988,7 +4529,7 @@ fn mouseShiftCapture(self: *const Surface, lock: bool) bool {
 pub fn mouseCaptured(self: *Surface) bool {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
-    return self.io.terminal.flags.mouse_event != .none;
+    return self.isMouseReporting();
 }
 
 /// Called for mouse button press/release events. This will return true
@@ -4151,6 +4692,7 @@ pub fn mouseButtonCallback(
             // is disabled in the middle of press (before release) we don't
             // suddenly start selecting text.
             self.mouse.selection_gesture.reset(self.renderer_state.terminal);
+            self.mouse.double_click_point = null;
 
             const pos = try self.rt_surface.getCursorPos();
 
@@ -4174,86 +4716,10 @@ pub fn mouseButtonCallback(
 
     // For left button clicks we always record some information for
     // selection/highlighting purposes.
-    if (button == .left and action == .press) click: {
+    if (button == .left and action == .press) {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
-        const t: *terminal.Terminal = self.renderer_state.terminal;
-        const screen: *terminal.Screen = self.renderer_state.terminal.screens.active;
-
-        const pos = try self.rt_surface.getCursorPos();
-        const pin = pin: {
-            const pt_viewport = self.posToViewport(pos.x, pos.y);
-            const pin = screen.pages.pin(.{
-                .viewport = .{
-                    .x = pt_viewport.x,
-                    .y = pt_viewport.y,
-                },
-            }) orelse {
-                // Weird... our viewport x/y that we just converted isn't
-                // found in our pages. This is probably a bug but we don't
-                // want to crash in releases because its harmless. So, we
-                // only assert in debug mode.
-                if (comptime std.debug.runtime_safety) unreachable;
-                break :click;
-            };
-
-            break :pin pin;
-        };
-
-        var press_selection = try self.mouse.selection_gesture.press(t, .{
-            .time = std.Io.Timestamp.now(global.io(), .awake),
-            .pin = pin,
-            .xpos = pos.x,
-            .ypos = pos.y,
-            .max_distance = @floatFromInt(self.size.cell.width),
-            .repeat_interval = self.config.mouse_interval,
-            .word_boundary_codepoints = self.config.selection_word_chars,
-            .behaviors = &.{
-                .cell,
-                .word,
-                if (mods.ctrlOrSuper()) .output else .line,
-            },
-        });
-
-        // The gesture owns the standard single/double/triple-click selection
-        // behavior. Surface keeps terminal-surface-specific overrides here.
-        switch (self.mouse.selection_gesture.left_click_count) {
-            1 => {},
-
-            // Double click on a URL selects the entire URL instead of the
-            // standard word selection returned by the gesture.
-            2 => {
-                // Try link detection without requiring modifier keys.
-                if (self.linkAtPin(
-                    pin,
-                    null,
-                )) |result_| {
-                    if (result_) |result| {
-                        press_selection = result.selection;
-                    }
-                } else |_| {
-                    // Ignore any errors, likely regex errors.
-                }
-            },
-
-            3 => {},
-
-            // We should be bounded by 1 to 3
-            else => unreachable,
-        }
-
-        // Use `setSelection` (not `setSelectionAndCopy`) here to avoid
-        // touching the selection clipboard: for left mouse clicks we only
-        // copy on release.
-        if (press_selection) |selection| {
-            try self.setSelection(selection);
-            try self.queueRender();
-        } else if (self.mouse.selection_gesture.left_click_count == 1 and
-            self.io.terminal.screens.active.selection != null)
-        {
-            try self.setSelection(null);
-            try self.queueRender();
-        }
+        try self.mouseSelectionPress(try self.rt_surface.getCursorPos(), mods);
     }
 
     // Middle-click action, either ignore, or paste from clipboard or paste from the selection clipboard if supported.
@@ -4373,6 +4839,93 @@ pub fn mouseButtonCallback(
     }
 
     return false;
+}
+
+/// Apply the selection phase of a left-button press at a known position.
+/// The renderer mutex must be held. Keeping native position lookup outside
+/// this helper lets callback behavior be exercised without desktop input.
+fn mouseSelectionPress(self: *Surface, pos: apprt.CursorPos, mods: input.Mods) !void {
+    const t: *terminal.Terminal = self.renderer_state.terminal;
+    const screen: *terminal.Screen = self.renderer_state.terminal.screens.active;
+
+    const pin = pin: {
+        const pt_viewport = self.posToViewport(pos.x, pos.y);
+        const pin = screen.pages.pin(.{
+            .viewport = .{
+                .x = pt_viewport.x,
+                .y = pt_viewport.y,
+            },
+        }) orelse {
+            // Weird... our viewport x/y that we just converted isn't
+            // found in our pages. This is probably a bug but we don't
+            // want to crash in releases because its harmless. So, we
+            // only assert in debug mode.
+            if (comptime std.debug.runtime_safety) unreachable;
+            return;
+        };
+
+        break :pin pin;
+    };
+
+    var press_selection = try self.mouse.selection_gesture.press(t, .{
+        .time = std.Io.Timestamp.now(global.io(), .awake),
+        .pin = pin,
+        .xpos = pos.x,
+        .ypos = pos.y,
+        .max_distance = @floatFromInt(self.size.cell.width),
+        .repeat_interval = self.config.mouse_interval,
+        .word_boundary_codepoints = self.config.selection_word_chars,
+        .behaviors = &.{
+            .cell,
+            .word,
+            if (mods.ctrlOrSuper()) .output else .line,
+        },
+    });
+
+    self.mouse.double_click_point = if (self.mouse.selection_gesture.left_click_count == 2)
+        self.posToViewport(pos.x, pos.y)
+    else
+        null;
+
+    // The gesture owns the standard single/double/triple-click selection
+    // behavior. Surface keeps terminal-surface-specific overrides here.
+    switch (self.mouse.selection_gesture.left_click_count) {
+        1 => {},
+
+        // Double click on a URL selects the entire URL instead of the
+        // standard word selection returned by the gesture.
+        2 => {
+            // Try link detection without requiring modifier keys.
+            if (self.linkAtPin(
+                pin,
+                null,
+            )) |result_| {
+                if (result_) |result| {
+                    press_selection = result.selection;
+                }
+            } else |_| {
+                // Ignore any errors, likely regex errors.
+            }
+        },
+
+        3 => {},
+
+        // We should be bounded by 1 to 3
+        else => unreachable,
+    }
+
+    // Use `setSelection` (not `setSelectionAndCopy`) here to avoid
+    // touching the selection clipboard: for left mouse clicks we only
+    // copy on release.
+    if (press_selection) |selection| {
+        try self.setSelection(selection);
+        try self.queueRender();
+    } else if (self.mouse.selection_gesture.left_click_count == 1 and
+        self.io.terminal.screens.active.selection != null)
+    {
+        try self.setSelection(null);
+        try self.queueRender();
+    }
 }
 
 /// Requires the renderer state mutex is held.
@@ -4614,7 +5167,7 @@ fn linkAtPin(
 fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
     // In any of these scenarios, whatever mods are set (even shift)
     // are preserved.
-    if (self.io.terminal.flags.mouse_event == .none) return mods;
+    if (!self.isMouseReporting()) return mods;
     if (!mods.shift) return mods;
     if (self.mouseShiftCapture(false)) return mods;
 
@@ -4839,15 +5392,10 @@ pub fn cursorPosCallback(
     // OR
     // 2. the cursor position has changed (either we have no previous state, or the state has
     //    changed)
-    // AND
-    // 1. mouse reporting is off
-    // OR
-    // 2. mouse reporting is on and we are not reporting shift to the terminal
-    if ((over_link or
+    // The refresh also clears native hover when application capture resumes.
+    if (over_link or
         self.mouse.link_point == null or
-        (self.mouse.link_point != null and !self.mouse.link_point.?.eql(pos_vp))) and
-        (self.io.terminal.flags.mouse_event == .none or
-            (self.mouse.mods.shift and !self.mouseShiftCapture(false))))
+        (self.mouse.link_point != null and !self.mouse.link_point.?.eql(pos_vp)))
     {
         // If we were previously over a link, we always update. We do this so that if the text
         // changed underneath us, even if the mouse didn't move, we update the URL hints and state
@@ -4912,6 +5460,22 @@ pub fn cursorPosCallback(
             if (comptime std.debug.runtime_safety) unreachable;
             return;
         };
+
+        if (self.mouse.double_click_point) |point| {
+            if (!point.eql(pos_vp) or pos.x < 0 or pos.y < 0 or
+                pos.x >= @as(f64, @floatFromInt(self.size.screen.width)) or
+                pos.y >= @as(f64, @floatFromInt(self.size.screen.height)))
+            {
+                self.mouse.double_click_point = null;
+            }
+        }
+
+        // Preserve the second press selection until it leaves that cell,
+        // including neighboring-cell double-clicks. Stationary updates must
+        // not replace the URL or arm autoscroll that would replace it later.
+        // An actual drag clears the latch above, even outside the viewport.
+        if (self.mouse.selection_gesture.left_click_count == 2 and
+            self.mouse.double_click_point != null) break :select;
 
         // Perform our drag behavior in our gesture handler.
         const drag_selection = self.mouse.selection_gesture.drag(t, .{
@@ -5134,7 +5698,18 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .reset => {
             self.renderer_state.mutex.lockUncancelable(global.io());
             defer self.renderer_state.mutex.unlock(global.io());
-            self.renderer_state.terminal.fullReset();
+            const t = self.renderer_state.terminal;
+            // On Windows, ConPTY requests Win32 Input Mode and focus
+            // reporting once, when its session starts, and again after a
+            // reset that the program sends through it. It never sees this
+            // reset, so keep them as they are.
+            const win32_input = t.modes.get(.win32_input);
+            const focus_event = t.modes.get(.focus_event);
+            t.fullReset();
+            if (comptime builtin.os.tag == .windows) {
+                t.modes.set(.win32_input, win32_input);
+                t.modes.set(.focus_event, focus_event);
+            }
         },
 
         .start_search => {
@@ -5594,6 +6169,17 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             },
         ),
 
+        .swap_split => |direction| return try self.rt_app.performAction(
+            .{ .surface = self },
+            .swap_split,
+            switch (direction) {
+                inline else => |tag| @field(
+                    apprt.action.GotoSplit,
+                    @tagName(tag),
+                ),
+            },
+        ),
+
         .goto_window => |direction| return try self.rt_app.performAction(
             .{ .surface = self },
             .goto_window,
@@ -5688,7 +6274,32 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
         .toggle_mouse_reporting => {
             self.config.mouse_reporting = !self.config.mouse_reporting;
+            // The pointer may remain stationary, so invalidate and refresh
+            // hover and modifier policy when capture changes explicitly.
+            try self.mouseRefreshCaptureState();
             log.debug("mouse reporting toggled: {}", .{self.config.mouse_reporting});
+        },
+
+        .reset_mouse_reporting => {
+            {
+                self.renderer_state.mutex.lockUncancelable(global.io());
+                defer self.renderer_state.mutex.unlock(global.io());
+                self.io.terminal.resetMouseReporting();
+                self.mouse.click_state = @splat(.release);
+                self.mouse.event_point = null;
+                self.mouse.pressure_stage = .none;
+                self.mouse.pending_scroll_x = 0;
+                self.mouse.pending_scroll_y = 0;
+                self.mouse.selection_gesture.reset(&self.io.terminal);
+                self.mouse.double_click_point = null;
+                self.selection_scroll_active = false;
+            }
+            if (comptime @hasDecl(apprt.Surface, "cancelMouseCapture")) {
+                self.rt_surface.cancelMouseCapture();
+            }
+            self.showMouse();
+            _ = try self.rt_app.performAction(.{ .surface = self }, .mouse_shape, .text);
+            try self.queueRender();
         },
 
         .toggle_command_palette => return try self.rt_app.performAction(
@@ -6800,6 +7411,20 @@ pub fn semanticTreeSnapshot(self: *Surface, arena: Allocator) !?SemanticTreeSnap
     };
 }
 
+/// Whether the program has an OSC 508 tree, and whether that stands in for
+/// what is on the screen. It's awaited once the program has said that it can
+/// send one, and something wants it.
+pub fn semanticTreeState(self: *Surface) enum { none, awaited, replace, supplement } {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    const session = &self.io.terminal_stream.handler.semantic_tree.session;
+    const tree = if (session.tree) |*v| v else return if (session.enabled and session.wanted) .awaited else .none;
+    return switch (tree.presentation) {
+        .replace => .replace,
+        .supplement => .supplement,
+    };
+}
+
 /// Take what the program has asked to have announced. Everything in the
 /// result is allocated with `arena`.
 pub fn takeSemanticTreeAnnouncements(
@@ -6853,6 +7478,867 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "Surface precision scroll retains fractional cells" {
+    const testing = std.testing;
+    const Case = struct { first: f64, second: f64, rows: isize };
+    const cases = [_]Case{
+        .{ .first = 15.5, .second = 4.5, .rows = 2 },
+        .{ .first = -15.5, .second = -4.5, .rows = -2 },
+        // Changing direction can consume a partial cell without scrolling.
+        .{ .first = 15.5, .second = -5.5, .rows = 1 },
+        .{ .first = -15.5, .second = 5.5, .rows = -1 },
+    };
+    for (cases) |case| {
+        const surface = try testing.allocator.create(Surface);
+        defer testing.allocator.destroy(surface);
+        surface.mouse = .{};
+        surface.config.mouse_reporting = false;
+        surface.config.mouse_scroll_multiplier = .{ .precision = 1, .discrete = 1 };
+        surface.size = .{
+            .screen = .{ .width = 80, .height = 20 },
+            .cell = .{ .width = 10, .height = 10 },
+            .padding = .{},
+        };
+        surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+        defer surface.io.terminal.deinit(testing.allocator);
+        const term = &surface.io.terminal;
+        var stream: terminal.TerminalStream = .init(.{
+            .allocator = testing.allocator,
+            .handler = .init(term),
+        });
+        defer stream.deinit();
+        stream.nextSlice("0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+        term.scrollViewport(.{ .delta = -3 });
+        const start: isize = @intCast(term.screens.active.pages.scrollbar().offset);
+
+        var mutex: std.Io.Mutex = .init;
+        surface.renderer_state = .{ .mutex = &mutex, .terminal = term };
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        defer surface.renderer_thread.wakeup.deinit();
+
+        // Exercise the real callback on the main screen with reporting off:
+        // no native cursor lookup or input injection is needed.
+        try surface.scrollCallback(case.first, case.first, .{ .precision = true });
+        const remainder = case.first - @trunc(case.first / 10) * 10;
+        try testing.expectEqual(remainder, surface.mouse.pending_scroll_x);
+        try testing.expectEqual(remainder, surface.mouse.pending_scroll_y);
+        try surface.scrollCallback(case.second, case.second, .{ .precision = true });
+        const end: isize = @intCast(term.screens.active.pages.scrollbar().offset);
+        try testing.expectEqual(case.rows, start - end);
+        try testing.expectEqual(@as(f64, 0), surface.mouse.pending_scroll_x);
+        try testing.expectEqual(@as(f64, 0), surface.mouse.pending_scroll_y);
+    }
+}
+
+test "Surface toggle mouse reporting refreshes link hover and modifier shapes" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const w32 = @import("apprt/win32/win32.zig");
+    const Native = struct {
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+    };
+    const saved_cursor = Native.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
+
+    var core_app: App = undefined;
+    core_app.alloc = testing.allocator;
+    var app: apprt.runtime.App = undefined;
+    app.core_app = &core_app;
+    const native_surface = try testing.allocator.create(apprt.runtime.Surface);
+    defer testing.allocator.destroy(native_surface);
+    native_surface.* = .{ .app = &app, .core_surface_ready = true };
+    const surface = &native_surface.core_surface;
+    surface.alloc = testing.allocator;
+    surface.rt_app = &app;
+    surface.rt_surface = native_surface;
+    surface.inspector = null;
+    surface.mouse = .{ .mods = input.ctrlOrSuper(.{}) };
+    surface.config.mouse_reporting = true;
+    surface.config.mouse_shift_capture = .false;
+    surface.config.link_osc8 = true;
+    surface.config.links = &.{};
+    surface.config.link_previews = .false;
+    surface.size = .{
+        .screen = .{ .width = 80, .height = 20 },
+        .cell = .{ .width = 10, .height = 10 },
+        .padding = .{},
+    };
+    surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+    defer surface.io.terminal.deinit(testing.allocator);
+    const term = &surface.io.terminal;
+    var stream: terminal.TerminalStream = .init(.{
+        .allocator = testing.allocator,
+        .handler = .init(term),
+    });
+    defer stream.deinit();
+    stream.nextSlice("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\x1b[?1003;1006h");
+    term.mouse_shape = .progress;
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state = .{ .mutex = &mutex, .terminal = term };
+    surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer surface.renderer_thread.wakeup.deinit();
+    surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer surface.io.mailbox.deinit(testing.allocator);
+
+    const pos: apprt.CursorPos = .{ .x = 5, .y = 5 };
+    const point = surface.posToViewport(pos.x, pos.y);
+    try testing.expect(surface.mouseCaptured());
+    try testing.expect(try surface.performBindingAction(.toggle_mouse_reporting));
+    try testing.expect(!surface.mouseCaptured());
+    try testing.expectEqual(terminal.MouseEvent.none, surface.effectiveMouseEvent());
+    try testing.expectEqual(terminal.MouseEvent.any, term.flags.mouse_event);
+
+    // No HWND: toggling must invalidate state before a cursor lookup can
+    // fail. A subsequent position event at the same cell must find the link.
+    try surface.cursorPosCallback(pos, null);
+    try testing.expect(surface.mouse.over_link);
+    try testing.expectEqual(point, surface.mouse.link_point.?);
+    try testing.expectEqual(point, surface.renderer_state.mouse.point.?);
+    try testing.expectEqual(w32.LoadCursorW(null, w32.IDC_HAND), native_surface.current_cursor);
+
+    // Re-enabling capture at a stationary pointer clears the existing hover
+    // immediately, without requiring any position or modifier event.
+    try testing.expect(try surface.performBindingAction(.toggle_mouse_reporting));
+    try testing.expect(surface.mouseCaptured());
+    try testing.expect(!surface.mouse.over_link);
+    try testing.expect(surface.mouse.link_point == null);
+    try testing.expect(surface.renderer_state.mouse.point == null);
+    try testing.expectEqual(w32.LoadCursorW(null, w32.IDC_APPSTARTING), native_surface.current_cursor);
+
+    try testing.expect(try surface.performBindingAction(.toggle_mouse_reporting));
+    try surface.cursorPosCallback(pos, null);
+    try testing.expect(surface.mouse.over_link);
+
+    // With reporting disabled Ctrl+Alt selects rectangles without Shift.
+    // Enabling capture must restore the application's cursor even though
+    // the modifiers and pointer position have not changed.
+    try surface.modifiersChangedCallback(input.ctrlOrSuper(.{ .alt = true }));
+    try testing.expect(!surface.mouse.over_link);
+    try testing.expectEqual(w32.LoadCursorW(null, w32.IDC_CROSS), native_surface.current_cursor);
+    try testing.expect(try surface.performBindingAction(.toggle_mouse_reporting));
+    try testing.expectEqual(w32.LoadCursorW(null, w32.IDC_APPSTARTING), native_surface.current_cursor);
+
+    // Shift only acts as a capture override while reporting is enabled.
+    const ctrl_shift = input.ctrlOrSuper(.{ .shift = true });
+    try surface.modifiersChangedCallback(ctrl_shift);
+    try testing.expect(surface.renderer_state.mouse.mods.equal(input.ctrlOrSuper(.{})));
+    try testing.expect(try surface.performBindingAction(.toggle_mouse_reporting));
+    try testing.expect(surface.renderer_state.mouse.mods.equal(ctrl_shift));
+    try testing.expectEqual(terminal.MouseEvent.any, term.flags.mouse_event);
+    try testing.expect(surface.io.mailbox.spsc.queue.pop(global.io()) == null);
+}
+
+test "Surface double-click selection survives stationary motion and still drags" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    try oni.testing.ensureInit();
+    const url = "https://example.test/path";
+    const Case = struct {
+        kind: enum { url, adjacent, edge, word, single, triple, recycled },
+        mods: input.Mods = .{},
+    };
+    const cases = [_]Case{
+        .{ .kind = .url },
+        .{ .kind = .adjacent },
+        .{ .kind = .edge },
+        .{ .kind = .url, .mods = .{ .shift = true } },
+        .{ .kind = .url, .mods = input.ctrlOrSuper(.{}) },
+        .{ .kind = .word },
+        .{ .kind = .single },
+        .{ .kind = .triple },
+        .{ .kind = .recycled },
+    };
+    for (cases) |case| {
+        var core_app: App = undefined;
+        core_app.alloc = testing.allocator;
+        var app: apprt.runtime.App = undefined;
+        app.core_app = &core_app;
+        const native_surface = try testing.allocator.create(apprt.runtime.Surface);
+        defer testing.allocator.destroy(native_surface);
+        native_surface.* = .{ .app = &app, .core_surface_ready = true };
+        const surface = &native_surface.core_surface;
+        surface.alloc = testing.allocator;
+        surface.rt_app = &app;
+        surface.rt_surface = native_surface;
+        surface.inspector = null;
+        surface.readonly = false;
+        surface.selection_scroll_active = false;
+        surface.mouse = .{ .mods = case.mods };
+        surface.mouse.click_state[@backingInt(input.MouseButton.left)] = .press;
+        surface.config.mouse_reporting = false;
+        surface.config.mouse_shift_capture = .false;
+        surface.config.mouse_interval = std.time.ns_per_s;
+        surface.config.selection_word_chars = (configpkg.Config.SelectionWordChars{}).codepoints;
+        surface.config.link_osc8 = false;
+        surface.config.link_previews = .false;
+        const configured_link: input.Link = .{
+            .regex = "https://[^ ]+",
+            .action = .open,
+            // Double-click matching deliberately ignores these modifiers.
+            // None of the cases satisfy them, so no native cursor is changed.
+            .highlight = .{ .hover_mods = .{ .alt = true } },
+        };
+        var regex = try configured_link.oniRegex();
+        defer regex.deinit();
+        var links = [_]DerivedConfig.Link{.{
+            .regex = regex,
+            .action = configured_link.action,
+            .highlight = configured_link.highlight,
+        }};
+        surface.config.links = &links;
+        surface.size = .{
+            .screen = .{ .width = 640, .height = 40 },
+            .cell = .{ .width = 10, .height = 10 },
+            .padding = .{},
+        };
+        surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 64, .rows = 4 });
+        defer surface.io.terminal.deinit(testing.allocator);
+        const term = &surface.io.terminal;
+        defer surface.mouse.selection_gesture.deinit(term);
+        if (case.kind == .recycled) _ = try term.switchScreen(.alternate);
+        var stream: terminal.TerminalStream = .init(.{
+            .allocator = testing.allocator,
+            .handler = .init(term),
+        });
+        defer stream.deinit();
+        if (case.kind != .edge) stream.nextSlice("header\r\n");
+        stream.nextSlice(url ++ " tail words\r\nnext line words");
+        var mutex: std.Io.Mutex = .init;
+        surface.renderer_state = .{ .mutex = &mutex, .terminal = term };
+        surface.io.renderer_state = &surface.renderer_state;
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        defer surface.renderer_thread.wakeup.deinit();
+        surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+        defer surface.io.mailbox.deinit(testing.allocator);
+
+        const second: apprt.CursorPos = .{
+            .x = if (case.kind == .word) 285 else 105,
+            .y = if (case.kind == .edge) 0.5 else 15,
+        };
+        const first: apprt.CursorPos = if (case.kind == .adjacent)
+            .{ .x = 99, .y = 15 }
+        else
+            second;
+        {
+            mutex.lockUncancelable(global.io());
+            defer mutex.unlock(global.io());
+            // The real press selection phase, including configured URL regex
+            // matching, runs at supplied coordinates without a native window.
+            try surface.mouseSelectionPress(first, case.mods);
+            try testing.expect(term.screens.active.selection == null);
+            if (case.kind != .single) try surface.mouseSelectionPress(second, case.mods);
+        }
+        if (case.kind == .single) {
+            try surface.cursorPosCallback(.{ .x = 125, .y = 15 }, null);
+            try testing.expect(term.screens.active.selection != null);
+            try testing.expect(surface.mouse.selection_gesture.left_click_dragged);
+            continue;
+        }
+        const expected: []const u8 = if (case.kind == .word) "tail" else url;
+        {
+            const selected = (try surface.selectionString(testing.allocator)).?;
+            defer testing.allocator.free(selected);
+            try testing.expectEqualStrings(expected, selected);
+        }
+        // A duplicate position notification and sub-cell jitter must retain
+        // the selection established by the second press, including its scheme.
+        try surface.cursorPosCallback(second, null);
+        try surface.cursorPosCallback(.{ .x = second.x + 0.25, .y = second.y + 0.25 }, null);
+        {
+            const selected = (try surface.selectionString(testing.allocator)).?;
+            defer testing.allocator.free(selected);
+            try testing.expectEqualStrings(expected, selected);
+        }
+        try testing.expect(surface.mouse.double_click_point != null);
+        try testing.expect(!surface.mouse.over_link);
+
+        if (case.kind == .edge) {
+            try testing.expectEqual(terminal.SelectionGesture.Autoscroll.none, surface.mouse.selection_gesture.left_drag_autoscroll);
+            try testing.expect(surface.io.mailbox.spsc.queue.pop(global.io()) == null);
+            try surface.cursorPosCallback(.{ .x = second.x, .y = -1 }, null);
+            try testing.expect(surface.mouse.double_click_point == null);
+            try testing.expectEqual(terminal.SelectionGesture.Autoscroll.up, surface.mouse.selection_gesture.left_drag_autoscroll);
+            const message = surface.io.mailbox.spsc.queue.pop(global.io()).?;
+            try testing.expectEqual(true, message.selection_scroll);
+            continue;
+        }
+        if (case.kind == .recycled) {
+            _ = try term.switchScreen(.primary);
+            term.screens.remove(testing.allocator, .alternate);
+            _ = try term.switchScreen(.alternate);
+            stream.nextSlice("replacement screen");
+            try surface.cursorPosCallback(second, null);
+            try testing.expect(term.screens.active.selection == null);
+            continue;
+        }
+        if (case.kind == .triple) {
+            mutex.lockUncancelable(global.io());
+            try surface.mouseSelectionPress(second, .{});
+            mutex.unlock(global.io());
+            try testing.expectEqual(@as(u3, 3), surface.mouse.selection_gesture.left_click_count);
+            try testing.expect(surface.mouse.double_click_point == null);
+            try surface.cursorPosCallback(second, null);
+            const selected = (try surface.selectionString(testing.allocator)).?;
+            defer testing.allocator.free(selected);
+            try testing.expectEqualStrings(url ++ " tail words", selected);
+            continue;
+        }
+        // Crossing cells must resume word dragging, and returning to the
+        // original cell must not resurrect the special whole-URL selection.
+        try surface.cursorPosCallback(.{ .x = 345, .y = 15 }, null);
+        try testing.expect(surface.mouse.double_click_point == null);
+        {
+            const selected = (try surface.selectionString(testing.allocator)).?;
+            defer testing.allocator.free(selected);
+            try testing.expect(std.mem.endsWith(u8, selected, " tail words") or std.mem.eql(u8, selected, "tail words"));
+        }
+        try surface.cursorPosCallback(second, null);
+        {
+            const selected = (try surface.selectionString(testing.allocator)).?;
+            defer testing.allocator.free(selected);
+            try testing.expectEqualStrings(if (case.kind == .word) "tail" else "//example.test/path", selected);
+        }
+    }
+}
+
+/// Test fixture: a core surface in Win32 Input Mode (DEC mode 9001), which
+/// ConPTY requests for every session, so keyCallback leaves keys for the
+/// Win32 runtime to encode and write. The runtime surface has no window
+/// unless a test gives it one, and keyCallback reads no real key state.
+const Win32InputModeKeyTest = struct {
+    const alloc = std.testing.allocator;
+
+    core_app: App,
+    app: apprt.runtime.App,
+    mutex: std.Io.Mutex,
+    rt_surface: *apprt.runtime.Surface,
+
+    fn init(self: *Win32InputModeKeyTest) !void {
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        // Closing a surface looks it up here by ID.
+        self.core_app.surfaces = .empty;
+        self.app = undefined;
+        self.app.core_app = &self.core_app;
+        self.mutex = .init;
+
+        const rt_surface = try alloc.create(apprt.runtime.Surface);
+        errdefer alloc.destroy(rt_surface);
+        rt_surface.* = .{ .app = &self.app, .core_surface_ready = true };
+        const surface = &rt_surface.core_surface;
+        surface.id = 1;
+        surface.alloc = alloc;
+        surface.rt_app = &self.app;
+        surface.rt_surface = rt_surface;
+        surface.mouse = .{};
+        surface.keyboard = .{};
+        surface.pressed_key = null;
+        surface.inspector = null;
+        surface.child_exited = false;
+        surface.readonly = false;
+        surface.config = try .init(alloc, &.{});
+        errdefer surface.config.deinit();
+        surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer surface.io.terminal.deinit(alloc);
+        surface.io.terminal.modes.set(.win32_input, true);
+        surface.renderer_state = .{ .mutex = &self.mutex, .terminal = &surface.io.terminal };
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer surface.renderer_thread.wakeup.deinit();
+        surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.rt_surface = rt_surface;
+    }
+
+    fn deinit(self: *Win32InputModeKeyTest) void {
+        const surface = self.core();
+        while (surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+        surface.io.mailbox.deinit(alloc);
+        surface.renderer_thread.wakeup.deinit();
+        surface.io.terminal.deinit(alloc);
+        surface.config.deinit();
+        self.core_app.surfaces.deinit(alloc);
+        alloc.destroy(self.rt_surface);
+    }
+
+    fn core(self: *Win32InputModeKeyTest) *Surface {
+        return &self.rt_surface.core_surface;
+    }
+
+    /// Deliver a key as the Win32 runtime does in this mode: no text.
+    fn key(self: *Win32InputModeKeyTest, k: input.Key, action: input.Action) !InputEffect {
+        return self.core().keyCallback(.{
+            .action = action,
+            .key = k,
+            .unshifted_codepoint = k.codepoint() orelse 0,
+        });
+    }
+};
+
+test "Win32 Input Mode key-downs clear the selection like typed keys" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const Case = struct {
+        clear_on_typing: bool = true,
+        key: input.Key = .key_a,
+        action: input.Action = .press,
+        clears: bool,
+    };
+    for ([_]Case{
+        // Typing is a key-down of any key other than a modifier.
+        .{ .clears = true },
+        .{ .action = .repeat, .clears = true },
+        .{ .key = .meta_left, .clears = false },
+        // This mode also writes key-ups, but a key-up is not typing, and
+        // the legacy encoding sends none.
+        .{ .action = .release, .clears = false },
+        // Escape clears the selection even when typing does not.
+        .{ .clear_on_typing = false, .clears = false },
+        .{ .clear_on_typing = false, .key = .escape, .clears = true },
+    }) |case| {
+        errdefer std.debug.print("failing case: {any}\n", .{case});
+        var t: Win32InputModeKeyTest = undefined;
+        try t.init();
+        defer t.deinit();
+        const surface = t.core();
+        surface.config.selection_clear_on_typing = case.clear_on_typing;
+        const screen = surface.io.terminal.screens.active;
+        try screen.select(terminal.Selection.init(
+            screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+            screen.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?,
+            false,
+        ));
+
+        // The key still reaches the program: the Win32 runtime writes it.
+        try testing.expectEqual(InputEffect.unencoded, try t.key(case.key, case.action));
+        try testing.expectEqual(case.clears, screen.selection == null);
+        try testing.expect(surface.io.mailbox.spsc.queue.pop(global.io()) == null);
+    }
+}
+
+test "a Win32 Input Mode key-down closes the surface after the child exits" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const w32 = @import("apprt/win32/win32.zig");
+    // The runtime asks this message-only window to close the surface.
+    const hwnd = w32.CreateWindowExW(
+        0,
+        std.unicode.utf8ToUtf16LeStringLiteral("STATIC"),
+        std.unicode.utf8ToUtf16LeStringLiteral(""),
+        0,
+        0,
+        0,
+        0,
+        0,
+        w32.HWND_MESSAGE,
+        null,
+        null,
+        null,
+    ) orelse return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+
+    var t: Win32InputModeKeyTest = undefined;
+    try t.init();
+    defer t.deinit();
+    t.rt_surface.hwnd = hwnd;
+    try t.core_app.surfaces.append(testing.allocator, t.rt_surface);
+    const surface = t.core();
+
+    // wait-after-command keeps the surface open when the child exits, as
+    // the Win32 runtime's dialog for an abnormal exit does.
+    surface.config.wait_after_command = true;
+    surface.childExited(.{ .exit_code = 0, .runtime_ms = std.time.ms_per_min });
+    try testing.expect(surface.child_exited);
+
+    // Neither a key-up, such as that of the key that ended the program,
+    // nor a modifier key closes it.
+    var msg: w32.MSG = undefined;
+    try testing.expectEqual(InputEffect.unencoded, try t.key(.enter, .release));
+    try testing.expectEqual(InputEffect.unencoded, try t.key(.meta_left, .press));
+    try testing.expectEqual(@as(i32, 0), w32.PeekMessageW(&msg, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE));
+
+    // Any other key-down closes it, as an encoded keypress does.
+    try testing.expectEqual(InputEffect.closed, try t.key(.key_a, .press));
+    try testing.expect(w32.PeekMessageW(&msg, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+}
+
+/// Test fixture: a core surface that encodes its keys itself, with the given
+/// keybinds, over a runtime that needs no window. Its tests call keyCallback
+/// as every apprt does, so they cover the key handling that the runtimes
+/// share. They run under the `none` runtime, which does nothing
+/// (`zig build test -Dapp-runtime=none`), and under the Win32 runtime, whose
+/// surface works without a window. A GTK or an embedded surface needs its
+/// toolkit or its host, so the tests skip there.
+const KeyCallbackTest = struct {
+    const alloc = std.testing.allocator;
+    const build_config = @import("build_config.zig");
+    const win32 = build_config.artifact == .exe and build_config.app_runtime == .win32;
+    const supported = win32 or apprt.runtime == apprt.none;
+
+    /// What only the Win32 runtime needs: the window of its surface, which
+    /// has no HWND, so no key sequence status is drawn, and the native
+    /// cursor, which a modifier change sets.
+    const Native = if (win32) struct {
+        const w32 = @import("apprt/win32/win32.zig");
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+        window: @import("apprt/win32/Window.zig"),
+        cursor: ?w32.HCURSOR,
+    } else struct {};
+
+    /// An action, a key and the modifiers held with it.
+    const Event = struct { input.Action, input.Key, input.Mods };
+    const ctrl: input.Mods = .{ .ctrl = true };
+
+    arena: ArenaAllocator,
+    core_app: App,
+    app: apprt.runtime.App,
+    native: Native,
+    mutex: std.Io.Mutex,
+    rt_surface: *apprt.runtime.Surface,
+    /// Part of the Win32 runtime's surface, and its own allocation otherwise.
+    surface: *Surface,
+
+    fn init(self: *KeyCallbackTest, keybinds: []const []const u8) !void {
+        self.arena = .init(alloc);
+        errdefer self.arena.deinit();
+        var config: configpkg.Config = .{};
+        for (keybinds) |keybind| try config.keybind.parseCLI(self.arena.allocator(), keybind);
+
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
+        self.app = undefined;
+        self.mutex = .init;
+
+        const rt_surface = try alloc.create(apprt.runtime.Surface);
+        errdefer alloc.destroy(rt_surface);
+        if (comptime win32) {
+            self.app.core_app = &self.core_app;
+            self.native.window = undefined;
+            self.native.window.hwnd = null;
+            self.native.cursor = Native.GetCursor();
+            rt_surface.* = .{ .app = &self.app, .parent_window = &self.native.window, .core_surface_ready = true };
+            self.surface = &rt_surface.core_surface;
+        } else {
+            self.surface = try alloc.create(Surface);
+            rt_surface.* = .{ .core_surface = self.surface };
+        }
+        errdefer if (comptime !win32) alloc.destroy(self.surface);
+        self.rt_surface = rt_surface;
+
+        const surface = self.surface;
+        surface.id = 1;
+        surface.alloc = alloc;
+        // App-scoped binding actions such as ignore are performed by the app.
+        surface.app = &self.core_app;
+        surface.rt_app = &self.app;
+        surface.rt_surface = rt_surface;
+        surface.mouse = .{};
+        surface.keyboard = .{};
+        surface.pressed_key = null;
+        surface.inspector = null;
+        surface.child_exited = false;
+        surface.readonly = false;
+        surface.config = try .init(alloc, &config);
+        errdefer surface.config.deinit();
+        surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer surface.io.terminal.deinit(alloc);
+        // A modifier change looks for a link under the pointer.
+        surface.size = .{ .screen = .{ .width = 64, .height = 32 }, .cell = .{ .width = 8, .height = 16 }, .padding = .{} };
+        surface.renderer_state = .{ .mutex = &self.mutex, .terminal = &surface.io.terminal };
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer surface.renderer_thread.wakeup.deinit();
+        surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+    }
+
+    fn deinit(self: *KeyCallbackTest) void {
+        const surface = self.surface;
+        while (surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+        surface.io.mailbox.deinit(alloc);
+        surface.renderer_thread.wakeup.deinit();
+        surface.io.terminal.deinit(alloc);
+        surface.keyboard.deinit(alloc);
+        surface.config.deinit();
+        self.core_app.surfaces.deinit(alloc);
+        if (comptime win32) {
+            self.rt_surface.pane_status.deinit(alloc);
+            _ = Native.w32.SetCursor(self.native.cursor);
+        } else alloc.destroy(surface);
+        alloc.destroy(self.rt_surface);
+        self.arena.deinit();
+    }
+
+    /// Have the program ask for the kitty keyboard protocol with key
+    /// releases, which the legacy encoding does not report.
+    fn reportReleases(self: *KeyCallbackTest) void {
+        self.surface.io.terminal.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_events = true });
+    }
+
+    /// Deliver a key event as an apprt does. A key-down types the key's
+    /// character unless Ctrl is held.
+    fn key(self: *KeyCallbackTest, event: Event) !InputEffect {
+        const action, const k, const mods = event;
+        const codepoint = k.codepoint() orelse 0;
+        var buf: [4]u8 = undefined;
+        const typed = action != .release and codepoint != 0 and !mods.ctrl;
+        return self.surface.keyCallback(.{
+            .action = action,
+            .key = k,
+            .mods = mods,
+            .utf8 = if (typed) buf[0..try std.unicode.utf8Encode(codepoint, &buf)] else "",
+            .unshifted_codepoint = codepoint,
+        });
+    }
+
+    fn send(self: *KeyCallbackTest, events: []const Event) !void {
+        for (events) |event| _ = try self.key(event);
+    }
+
+    /// Compare what the surface wrote to its program since the last call.
+    fn expectOutput(self: *KeyCallbackTest, expected: []const u8) !void {
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            try actual.appendSlice(alloc, switch (msg) {
+                .write_small => |write| write.data[0..write.len],
+                .write_alloc => |write| write.data,
+                .write_stable => |write| write,
+                else => return error.UnexpectedTerminalMessage,
+            });
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "keyCallback performs bindings and keeps consumed keys from the program" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    var t: K = undefined;
+    try t.init(&.{
+        "ctrl+a=text:A",
+        "unconsumed:ctrl+b=text:B",
+        "performable:ctrl+c=copy_to_clipboard",
+        "ctrl+d=ignore",
+    });
+    defer t.deinit();
+
+    // An unbound key is written. The legacy encoding reports no release.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_x, .{} }));
+    try t.expectOutput("x");
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .key_x, .{} }));
+    try t.expectOutput("");
+
+    // A binding is performed for a press and for each repeat, and consumes
+    // the key with its release.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_a, K.ctrl }));
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .repeat, .key_a, K.ctrl }));
+    try t.expectOutput("AA");
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .release, .key_a, K.ctrl }));
+    try t.expectOutput("");
+
+    // An unconsumed binding is performed, and its key is written too.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_b, K.ctrl }));
+    try t.expectOutput("B\x02");
+
+    // A performable binding that cannot be performed, here a copy without
+    // a selection, leaves its key to the program.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_c, K.ctrl }));
+    try t.expectOutput("\x03");
+
+    // An ignored key is not written, and the runtime is told so, for its
+    // release as well.
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .key_d, K.ctrl }));
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .key_d, K.ctrl }));
+    try t.expectOutput("");
+}
+
+test "keyCallback holds the keys of a key sequence until the sequence ends" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    const leader = [_]K.Event{ .{ .press, .key_a, K.ctrl }, .{ .release, .key_a, K.ctrl } };
+    {
+        var t: K = undefined;
+        try t.init(&.{ "ctrl+a>n=text:N", "ctrl+a>f2=end_key_sequence" });
+        defer t.deinit();
+        const surface = t.surface;
+        var flushes = surface.keySequenceFlushes();
+
+        // The leader is held, not written.
+        try testing.expectEqual(InputEffect.consumed, try t.key(leader[0]));
+        try testing.expect(surface.keySequencePending());
+        try testing.expectEqual(InputEffect.consumed, try t.key(leader[1]));
+        // A modifier key does not end the sequence, so that a sequence can
+        // go on with another modified key.
+        try t.send(&.{ .{ .press, .shift_left, .{ .shift = true } }, .{ .release, .shift_left, .{} } });
+        try testing.expect(surface.keySequencePending());
+        try t.expectOutput("");
+
+        // The binding that completes the sequence drops the leader.
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_n, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .release, .key_n, .{} }));
+        try t.expectOutput("N");
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // A key outside the sequence writes the leader first, as if it
+        // were unbound, and a runtime that holds input of its own for the
+        // sequence can tell.
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_x, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try t.expectOutput("\x01x");
+        flushes +%= 1;
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // end_key_sequence writes the leader too, without its own key.
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .f2, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try t.expectOutput("\x01");
+        flushes +%= 1;
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // Outside a sequence, that key is the program's.
+        try t.send(&.{ .{ .release, .key_n, .{} }, .{ .press, .key_n, .{} } });
+        try t.expectOutput("n");
+    }
+    {
+        // With a catch-all ignore, a key outside the sequence drops the
+        // sequence and is dropped itself.
+        var t: K = undefined;
+        try t.init(&.{ "ctrl+a>n=text:N", "catch_all=ignore" });
+        defer t.deinit();
+        const flushes = t.surface.keySequenceFlushes();
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .key_x, .{} }));
+        try testing.expect(!t.surface.keySequencePending());
+        try t.expectOutput("");
+        try testing.expectEqual(flushes, t.surface.keySequenceFlushes());
+    }
+}
+
+test "keyCallback reports a key's release only when the program received its press" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const K = KeyCallbackTest;
+    // Ctrl+A, the leader. Written out, its press is "\x1b[97;5u" and its
+    // release "\x1b[97;5:3u".
+    const leader = [_]K.Event{ .{ .press, .key_a, K.ctrl }, .{ .release, .key_a, K.ctrl } };
+    const Case = struct { keybinds: []const []const u8, events: []const K.Event, expected: []const u8 };
+    for ([_]Case{
+        // An unbound key: its press, then its release.
+        .{
+            .keybinds = &.{},
+            .events = &.{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } },
+            .expected = "x\x1b[120;1:3u",
+        },
+        // A binding consumes its key's release, even when the modifiers
+        // are released first.
+        .{
+            .keybinds = &.{"ctrl+shift+v=text:V"},
+            .events = &.{ .{ .press, .key_v, .{ .ctrl = true, .shift = true } }, .{ .release, .key_v, .{} } },
+            .expected = "V",
+        },
+        // The next press of that key is the program's again, with its
+        // release.
+        .{
+            .keybinds = &.{"ctrl+shift+v=text:V"},
+            .events = &.{
+                .{ .press, .key_v, .{ .ctrl = true, .shift = true } }, .{ .release, .key_v, .{} },
+                .{ .press, .key_v, .{} },                              .{ .release, .key_v, .{} },
+            },
+            .expected = "Vv\x1b[118;1:3u",
+        },
+        // An ignored key's release is ignored as well.
+        .{
+            .keybinds = &.{"ctrl+b=ignore"},
+            .events = &.{ .{ .press, .key_b, K.ctrl }, .{ .release, .key_b, K.ctrl } },
+            .expected = "",
+        },
+        // A key outside a sequence writes the leader first: its press,
+        // then its release.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } }),
+            .expected = "\x1b[97;5u\x1b[97;5:3ux\x1b[120;1:3u",
+        },
+        // A leader still held is released after its press was written.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &.{
+                .{ .press, .key_a, K.ctrl }, .{ .press, .key_x, .{} },
+                .{ .release, .key_a, .{} },  .{ .release, .key_x, .{} },
+            },
+            .expected = "\x1b[97;5ux\x1b[97;1:3u\x1b[120;1:3u",
+        },
+        // A binding that completes the sequence consumes the leader's
+        // release, even when the leader is released afterwards.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &.{
+                .{ .press, .key_a, K.ctrl }, .{ .press, .key_k, .{} },
+                .{ .release, .key_a, .{} },  .{ .release, .key_k, .{} },
+            },
+            .expected = "K",
+        },
+        // So does a sequence that ends in ignore.
+        .{
+            .keybinds = &.{"ctrl+a>n=ignore"},
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_n, .{} }, .{ .release, .key_n, .{} } }),
+            .expected = "",
+        },
+        // A catch-all ignore drops a sequence and the key that left it.
+        .{
+            .keybinds = &.{ "ctrl+a>k=text:K", "catch_all=ignore" },
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } }),
+            .expected = "",
+        },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing case: {d}\n", .{index});
+        var t: K = undefined;
+        try t.init(case.keybinds);
+        defer t.deinit();
+        t.reportReleases();
+        try t.send(case.events);
+        try t.expectOutput(case.expected);
+    }
+}
+
+test "keyCallback closes the surface for a key written after its program exited" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    var t: K = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    // As with wait-after-command, which keeps the surface open.
+    t.surface.child_exited = true;
+
+    // A key that encodes to nothing, here a release and a modifier, leaves
+    // the surface open.
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .enter, .{} }));
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .shift_left, .{ .shift = true } }));
+    if (comptime !K.win32) try testing.expectEqual(@as(usize, 0), t.rt_surface.close_requests);
+
+    // Any other key-down asks the runtime to close it and is not written.
+    try testing.expectEqual(InputEffect.closed, try t.key(.{ .press, .key_x, .{} }));
+    if (comptime !K.win32) try testing.expectEqual(@as(usize, 1), t.rt_surface.close_requests);
+    try t.expectOutput("");
 }
 
 test "Mouse.click_state holds every button" {

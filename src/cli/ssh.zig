@@ -613,7 +613,10 @@ const Configuration = struct {
         var host: []const u8 = "";
         var port: []const u8 = "";
         var it = std.mem.tokenizeScalar(u8, stdout, '\n');
-        while (it.next()) |line| {
+        while (it.next()) |raw_line| {
+            // Native Windows OpenSSH emits CRLF even when stdout is a pipe.
+            // Keep line endings out of every value and the cache key.
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
             const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
             const key = line[0..space];
             const value = line[space + 1 ..];
@@ -679,8 +682,8 @@ const Configuration = struct {
 };
 
 /// Install Ghostty's terminfo on the remote host over a short-lived SSH
-/// ControlMaster connection. The master tears down with the client
-/// (`ControlPersist=no`) so no socket lingers.
+/// connection. POSIX uses a scoped ControlMaster (`ControlPersist=no`);
+/// native Windows OpenSSH does not support client multiplexing.
 fn installRemoteTerminfo(
     alloc: Allocator,
     opts: *const Options,
@@ -693,15 +696,16 @@ fn installRemoteTerminfo(
     try terminfopkg.ghostty.encode(&buf.writer);
     const terminfo = buf.written();
 
-    // ControlPath is in TMPDIR with a short, random basename. ssh uses
-    // ControlPath as the bind address for a Unix domain socket; macOS
-    // limits sockaddr_un.sun_path to ~104 bytes, so keeping the path
-    // short leaves margin.
-    const control_path = try internal_os.randomTmpPath(alloc, "ghostty-ssh-");
-    const control_path_opt = try alloc.print(
-        "ControlPath={s}",
-        .{control_path},
-    );
+    // ControlPath names a Unix domain socket. Keep it short for macOS's
+    // sockaddr_un limit and omit it entirely for native Windows OpenSSH.
+    const control_path_opt: ?[]const u8 = if (builtin.target.os.tag == .windows)
+        null
+    else path: {
+        const control_path = try internal_os.randomTmpPath(alloc, "ghostty-ssh-");
+        defer alloc.free(control_path);
+        break :path try alloc.print("ControlPath={s}", .{control_path});
+    };
+    defer if (control_path_opt) |path| alloc.free(path);
 
     // Keep SSH authentication messages visible, including keyboard-interactive
     // instructions while stdin carries terminfo. Only remote installer stderr
@@ -714,40 +718,16 @@ fn installRemoteTerminfo(
     else
         "sh -c 'tic -x -o ~/.terminfo - 2>/dev/null && infocmp -x xterm-ghostty >/dev/null 2>&1'";
 
-    // Set up an SSH ControlMaster scoped to this single install:
-    //   - ControlMaster=yes makes our client also act as the master.
-    //   - ControlPersist=no tears the master down when our client
-    //     exits; no socket lingers on the remote side.
-    //
-    // ClearAllForwardings=yes leaves the user's -L/-R/-D forwards to the
-    // real session.
-    //
-    // RemoteCommand=none overrides a RemoteCommand from ssh_config, which ssh
-    // refuses to combine with our command. It's only passed when needed
-    // because OpenSSH before 7.6 rejects the option.
-    const remote_command_opts: []const []const u8 = if (config.remote_command)
-        &.{ "-o", "RemoteCommand=none" }
-    else
-        &.{};
-
-    // -T follows the user's options to override any -t: a remote tty never
-    // passes on the end of stdin, so tic would wait forever under -tt.
-    const args = connection_args.args;
-    const options_end = connection_args.options_end orelse args.len;
-    const argv = try std.mem.concat(alloc, []const u8, &.{
-        &.{opts.ssh},
-        &.{
-            "-o", "ControlMaster=yes",
-            "-o", "ControlPersist=no",
-            "-o", control_path_opt,
-            "-o", "ClearAllForwardings=yes",
-        },
-        remote_command_opts,
-        args[0..options_end],
-        &.{"-T"},
-        args[options_end..],
-        &.{remote_script},
-    });
+    const argv = try terminfoInstallArgv(
+        alloc,
+        builtin.target.os.tag,
+        opts.ssh,
+        connection_args,
+        config.remote_command,
+        remote_script,
+        control_path_opt,
+    );
+    defer alloc.free(argv);
     verbosePrint(opts, stderr, "exec: {f}", .{Joined{ .items = argv }});
 
     var child = std.process.spawn(global.io(), .{
@@ -771,6 +751,88 @@ fn installRemoteTerminfo(
         return error.InstallFailed;
     };
     checkExit(term, "terminfo install") catch return error.InstallFailed;
+}
+
+/// The command line that installs the terminfo.
+///
+/// On POSIX this sets up an SSH ControlMaster scoped to this single install:
+///   - ControlMaster=yes makes our client also act as the master.
+///   - ControlPersist=no tears the master down when our client
+///     exits; no socket lingers on the remote side.
+///
+/// Client ControlMaster is outside native Windows OpenSSH's supported
+/// scope. A one-shot install needs no multiplexing or control socket.
+/// https://github.com/PowerShell/Win32-OpenSSH/wiki/Project-Scope
+fn terminfoInstallArgv(
+    alloc: Allocator,
+    os_tag: std.Target.Os.Tag,
+    ssh: []const u8,
+    connection_args: ConnectionArgs,
+    remote_command: bool,
+    remote_script: []const u8,
+    control_path_opt: ?[]const u8,
+) Allocator.Error![]const []const u8 {
+    const control_opts: []const []const u8 = if (os_tag == .windows) &.{} else &.{
+        "-o", "ControlMaster=yes",
+        "-o", "ControlPersist=no",
+        "-o", control_path_opt.?,
+    };
+
+    // RemoteCommand=none overrides a RemoteCommand from ssh_config, which ssh
+    // refuses to combine with our command. It's only passed when needed
+    // because OpenSSH before 7.6 rejects the option.
+    const remote_command_opts: []const []const u8 = if (remote_command)
+        &.{ "-o", "RemoteCommand=none" }
+    else
+        &.{};
+
+    // -T follows the user's options to override any -t: a remote tty never
+    // passes on the end of stdin, so tic would wait forever under -tt.
+    const args = connection_args.args;
+    const options_end = connection_args.options_end orelse args.len;
+    return std.mem.concat(alloc, []const u8, &.{
+        &.{ssh},
+        control_opts,
+        // Leave the user's -L/-R/-D forwards to the real session.
+        &.{ "-o", "ClearAllForwardings=yes" },
+        remote_command_opts,
+        args[0..options_end],
+        &.{"-T"},
+        args[options_end..],
+        &.{remote_script},
+    });
+}
+
+test "terminfo install argv preserves arguments without Windows multiplexing" {
+    const testing = std.testing;
+    const args: ConnectionArgs = .parse(&.{ "-p", "2222", "alice@example.com", "vim" });
+    const windows_argv = try terminfoInstallArgv(testing.allocator, .windows, "ssh.exe", args, false, "remote script", null);
+    defer testing.allocator.free(windows_argv);
+    const expected_windows: []const []const u8 = &.{
+        "ssh.exe", "-o", "ClearAllForwardings=yes", "-p", "2222", "alice@example.com", "-T", "remote script",
+    };
+    try testing.expectEqualDeep(expected_windows, windows_argv);
+    for ([_]std.Target.Os.Tag{ .linux, .macos }) |os_tag| {
+        const posix_argv = try terminfoInstallArgv(testing.allocator, os_tag, "ssh", args, false, "remote script", "ControlPath=/tmp/ghostty-ssh-test");
+        defer testing.allocator.free(posix_argv);
+        const expected_posix: []const []const u8 = &.{
+            "ssh",  "-o",                                "ControlMaster=yes", "-o",                      "ControlPersist=no",
+            "-o",   "ControlPath=/tmp/ghostty-ssh-test", "-o",                "ClearAllForwardings=yes", "-p",
+            "2222", "alice@example.com",                 "-T",                "remote script",
+        };
+        try testing.expectEqualDeep(expected_posix, posix_argv);
+    }
+}
+
+test "terminfo install argv overrides RemoteCommand and keeps -T before --" {
+    const testing = std.testing;
+    const args: ConnectionArgs = .parse(&.{ "-tt", "--", "host" });
+    const argv = try terminfoInstallArgv(testing.allocator, .windows, "ssh.exe", args, true, "remote script", null);
+    defer testing.allocator.free(argv);
+    const expected: []const []const u8 = &.{
+        "ssh.exe", "-o", "ClearAllForwardings=yes", "-o", "RemoteCommand=none", "-tt", "-T", "--", "host", "remote script",
+    };
+    try testing.expectEqualDeep(expected, argv);
 }
 
 /// Run `argv` with the terminal's stdin, stdout, and stderr, and wait for
@@ -1040,4 +1102,42 @@ test "Configuration.parse: result is a valid cache key" {
         const result = Configuration.parse(arena.allocator(), stdout).?.destination;
         try testing.expect(DiskCache.isValidCacheKey(result));
     }
+}
+
+test "Configuration.parse: Windows OpenSSH CRLF output" {
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { stdout: []const u8, expected: []const u8 }{
+        .{
+            .stdout = "user alice\r\nhostname example.com\r\nport 22\r\n",
+            .expected = "alice@example.com",
+        },
+        .{
+            .stdout = "user alice\r\nhostname example.com\r\nport 2222\r\n",
+            .expected = "alice@example.com:2222",
+        },
+        .{
+            .stdout = "user alice\r\nhostname 2001:db8::1\r\nport 22\r\n",
+            .expected = "alice@2001:db8::1",
+        },
+        .{
+            .stdout = "port 2222\r\nuser alice\r\nhostname 2001:db8::1\r\n",
+            .expected = "alice@[2001:db8::1]:2222",
+        },
+    };
+    for (cases) |case| {
+        const result = Configuration.parse(arena.allocator(), case.stdout).?.destination;
+        try testing.expectEqualStrings(case.expected, result);
+        try testing.expect(DiskCache.isValidCacheKey(result));
+    }
+
+    // A stray CR in any of these values would stop the terminfo install.
+    const config = Configuration.parse(
+        arena.allocator(),
+        "user alice\r\nhostname example.com\r\nsessiontype default\r\n" ++
+            "requesttty auto\r\nstdinnull yes\r\nforkafterauthentication no\r\n",
+    ).?;
+    try testing.expect(config.opensTerminal(false, true));
+    try testing.expect(config.stdin_null);
 }

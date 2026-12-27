@@ -103,8 +103,13 @@ pub fn threadEnter(
     };
     errdefer self.subprocess.stop();
 
-    // Watcher to detect subprocess exit
-    var process: ?xev.Process = if (self.subprocess.process) |v| switch (v) {
+    // Watcher to detect subprocess exit.
+    // On Windows, xev.Process has a type signature mismatch (posix.pid_t = void)
+    // so we skip xev-based process watching and instead spawn a thread that
+    // waits on the process handle and calls processExit via the event loop.
+    var process: ?xev.Process = if (comptime builtin.target.os.tag == .windows)
+        null
+    else if (self.subprocess.process) |v| switch (v) {
         .fork_exec => |cmd| try xev.Process.init(
             cmd.pid orelse return error.ProcessNoPid,
         ),
@@ -123,8 +128,8 @@ pub fn threadEnter(
     // Create our pipe that we'll use to kill our read thread.
     // pipe[0] is the read end, pipe[1] is the write end.
     const pipe = try internal_os.pipe();
-    errdefer _ = posix.system.close(pipe[0]);
-    errdefer _ = posix.system.close(pipe[1]);
+    errdefer closeReadThreadPipe(pipe[0]);
+    errdefer closeReadThreadPipe(pipe[1]);
 
     // Setup our stream so that we can write.
     var stream = xev.Stream.initFd(pty_fds.write);
@@ -178,6 +183,33 @@ pub fn threadEnter(
         }
     }
 
+    // On Windows, spawn a dedicated thread to wait for process exit since
+    // xev.Process cannot be used (posix.pid_t is void on Windows).
+    if (comptime builtin.target.os.tag == .windows) {
+        if (self.subprocess.process) |proc| {
+            switch (proc) {
+                .fork_exec => |cmd| {
+                    if (cmd.pid) |handle| {
+                        const exec = &td.backend.exec;
+                        exec.process_watcher_thread = try std.Thread.spawn(
+                            .{},
+                            processExitWindows,
+                            .{
+                                handle,
+                                &exec.exited,
+                                &td.surface_mailbox,
+                                exec.start,
+                            },
+                        );
+                        if (exec.process_watcher_thread) |t|
+                            t.setName(global.io(), "proc-watcher") catch {};
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+
     // Start our termios timer. We don't support this on Windows.
     // Fundamentally, we could support this on Windows so we're just
     // waiting for someone to implement it.
@@ -197,24 +229,17 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     assert(td.backend == .exec);
     const exec = &td.backend.exec;
 
-    if (exec.exited) self.subprocess.externalExit();
+    if (comptime builtin.target.os.tag == .windows) {
+        if (exec.exited.load(.acquire)) self.subprocess.externalExit();
+    } else {
+        if (exec.exited) self.subprocess.externalExit();
+    }
     self.subprocess.stop();
 
     // Quit our read thread after exiting the subprocess so that
     // we don't get stuck waiting for data to stop flowing if it is
     // a particularly noisy process.
-    switch (posix.errno(posix.system.write(exec.read_thread_pipe, "x", 1))) {
-        .SUCCESS => {},
-
-        // EPIPE means that our read thread is closed already, which is
-        // completely fine since that is what we were trying to achieve.
-        .PIPE => {},
-
-        else => |e| log.warn(
-            "error writing to read thread quit pipe err=E{s}",
-            .{@tagName(e)},
-        ),
-    }
+    signalReadThreadQuit(exec.read_thread_pipe);
 
     if (comptime builtin.target.os.tag == .windows) {
         // Interrupt the blocking read so the thread can see the quit message
@@ -227,6 +252,45 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     }
 
     exec.read_thread.join();
+
+    if (comptime builtin.target.os.tag == .windows) {
+        if (exec.process_watcher_thread) |t| t.join();
+    }
+}
+
+/// internal_os.pipe returns native HANDLEs on Windows, not CRT descriptor
+/// integers. Passing these to libc write/close can stall reader shutdown.
+fn closeReadThreadPipe(handle: posix.fd_t) void {
+    if (comptime builtin.target.os.tag == .windows) {
+        _ = windows.exp.kernel32.CloseHandle(handle);
+    } else {
+        _ = posix.system.close(handle);
+    }
+}
+
+fn signalReadThreadQuit(handle: posix.fd_t) void {
+    if (comptime builtin.target.os.tag == .windows) {
+        var written: windows.DWORD = 0;
+        if (windows.exp.kernel32.WriteFile(handle, "x", 1, &written, null) == windows.FALSE) {
+            switch (windows.GetLastError()) {
+                .BROKEN_PIPE, .NO_DATA => {},
+                else => |err| log.warn("error writing to read thread quit pipe err={}", .{err}),
+            }
+        }
+        return;
+    }
+    switch (posix.errno(posix.system.write(handle, "x", 1))) {
+        .SUCCESS => {},
+
+        // EPIPE means that our read thread is closed already, which is
+        // completely fine since that is what we were trying to achieve.
+        .PIPE => {},
+
+        else => |e| log.warn(
+            "error writing to read thread quit pipe err=E{s}",
+            .{@tagName(e)},
+        ),
+    }
 }
 
 pub fn focusGained(
@@ -257,8 +321,12 @@ pub fn focusGained(
         // only do this if it isn't already running. We use the termios
         // callback because that'll trigger an immediate state check AND
         // start the timer.
-        if (execdata.termios_timer_c.state() != .active) {
-            _ = termiosTimer(td, undefined, undefined, {});
+        // On Windows, termios is not supported so we skip the timer
+        // entirely (same guard as in threadEnter).
+        if (comptime builtin.target.os.tag != .windows) {
+            if (execdata.termios_timer_c.state() != .active) {
+                _ = termiosTimer(td, undefined, undefined, {});
+            }
         }
     }
 }
@@ -274,7 +342,11 @@ pub fn resize(
 fn processExitCommon(td: *termio.Termio.ThreadData, exit_code: u32) void {
     assert(td.backend == .exec);
     const execdata = &td.backend.exec;
-    execdata.exited = true;
+    if (comptime builtin.target.os.tag == .windows) {
+        execdata.exited.store(true, .release);
+    } else {
+        execdata.exited = true;
+    }
 
     // Determine how long the process was running for.
     const runtime_ms: u64 = @max(
@@ -312,6 +384,44 @@ fn flatpakExit(
 ) void {
     const exit_code = r catch unreachable;
     processExitCommon(td_.?, exit_code);
+}
+
+/// Windows-specific: thread that waits for the child process handle to
+/// become signaled (i.e. the process exits), then pushes a child_exited
+/// message to the surface mailbox.
+fn processExitWindows(
+    process_handle: windows.HANDLE,
+    exited_flag: *std.atomic.Value(bool),
+    surface_mailbox: *apprt.surface.Mailbox,
+    start: std.Io.Timestamp,
+) void {
+    const result = windows.exp.kernel32.WaitForSingleObject(process_handle, windows.INFINITE);
+    if (result == windows.WAIT_FAILED) {
+        log.err("WaitForSingleObject failed for process watcher", .{});
+        return;
+    }
+
+    var exit_code: windows.DWORD = undefined;
+    if (windows.exp.kernel32.GetExitCodeProcess(process_handle, &exit_code) == windows.FALSE) {
+        log.err("GetExitCodeProcess failed", .{});
+        return;
+    }
+
+    exited_flag.store(true, .release);
+
+    const runtime_ms: u64 = @max(
+        0,
+        start.untilNow(global.io(), .awake).toMilliseconds(),
+    );
+
+    log.debug("child process exited status={} runtime={}ms", .{ exit_code, runtime_ms });
+
+    _ = surface_mailbox.push(.{
+        .child_exited = .{
+            .exit_code = exit_code,
+            .runtime_ms = runtime_ms,
+        },
+    }, .{ .forever = {} });
 }
 
 fn termiosTimer(
@@ -411,7 +521,11 @@ pub fn queueWrite(
     const exec = &td.backend.exec;
 
     // If our process is exited then we don't send any more writes.
-    if (exec.exited) return;
+    if (comptime builtin.target.os.tag == .windows) {
+        if (exec.exited.load(.acquire)) return;
+    } else {
+        if (exec.exited) return;
+    }
 
     // We go through and chunk the data if necessary to fit into
     // our cached buffers that we can queue to the stream.
@@ -509,7 +623,12 @@ pub const ThreadData = struct {
 
     /// Process start time and boolean of whether its already exited.
     start: std.Io.Timestamp,
-    exited: bool = false,
+    exited: if (builtin.target.os.tag == .windows) std.atomic.Value(bool) else bool =
+        if (builtin.target.os.tag == .windows) std.atomic.Value(bool).init(false) else false,
+
+    /// Windows-only: a thread that waits for the child process to exit.
+    process_watcher_thread: if (builtin.target.os.tag == .windows) ?std.Thread else void =
+        if (builtin.target.os.tag == .windows) null else {},
 
     /// The data stream is the main IO for the pty.
     write_stream: xev.Stream,
@@ -547,7 +666,7 @@ pub const ThreadData = struct {
     termios_mode: ptypkg.Mode = .{},
 
     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
-        _ = posix.system.close(self.read_thread_pipe);
+        closeReadThreadPipe(self.read_thread_pipe);
 
         // Clear our write pool. We know we aren't ever going to do
         // any more IO since we stop our data stream below so we can just
@@ -692,6 +811,11 @@ const Subprocess = struct {
             // running in Ghostty.
             try env.put("GHOSTTY_BIN_DIR", exe_dir);
 
+            // The executable is not named "ghostty" in every build (the
+            // Windows application is ghostwin.exe), so shell integration
+            // reads the name from here instead of assuming it.
+            try env.put("GHOSTTY_BIN_NAME", std.fs.path.stem(exe_bin_path));
+
             // Append if we have a path. We want to append so that ghostty is
             // the last priority in the path. If we don't have a path set
             // then we just set it to the directory of the binary.
@@ -798,6 +922,7 @@ const Subprocess = struct {
                 .elvish => .elvish,
                 .fish => .fish,
                 .nushell => .nushell,
+                .powershell => .powershell,
                 .zsh => .zsh,
             };
 
@@ -824,6 +949,10 @@ const Subprocess = struct {
 
             break :shell integration.command;
         };
+
+        if (comptime builtin.target.os.tag == .windows) {
+            try @import("wsl.zig").setup(&env);
+        }
 
         // Add the environment variables that override any others.
         {
@@ -1785,7 +1914,7 @@ pub const ReadThread = struct {
 
     fn threadMainWindows(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t) void {
         // Always close our end of the pipe when we exit.
-        defer _ = posix.system.close(quit);
+        defer closeReadThreadPipe(quit);
 
         // Setup our crash metadata
         crash.sentry.thread_state = .{
@@ -1804,9 +1933,22 @@ pub const ReadThread = struct {
                         // Check for a quit signal
                         .OPERATION_ABORTED => break,
 
+                        // This means our pty is closed. We're probably
+                        // gracefully shutting down.
+                        .BROKEN_PIPE,
+                        .HANDLE_EOF,
+                        .PIPE_NOT_CONNECTED,
+                        => {
+                            log.info("io reader exiting", .{});
+                            return;
+                        },
+
+                        // Never crash on unexpected errors; child exit is
+                        // detected separately by the process watcher, so
+                        // exiting the read thread is always safe.
                         else => {
                             log.err("io reader error err={}", .{err});
-                            unreachable;
+                            return;
                         },
                     }
                 }
@@ -1822,8 +1964,8 @@ pub const ReadThread = struct {
             var quit_bytes: windows.DWORD = 0;
             if (windows.exp.kernel32.PeekNamedPipe(quit, null, 0, null, &quit_bytes, null) == windows.FALSE) {
                 const err = windows.GetLastError();
-                log.err("quit pipe reader error err={}", .{err});
-                unreachable;
+                log.warn("quit pipe peek failed on read thread, exiting early err={}", .{err});
+                return;
             }
 
             if (quit_bytes > 0) {
@@ -1990,10 +2132,14 @@ fn execCommand(
                 // (extra process in the tree, per-process cmd AutoRun
                 // state not reaching the user's actual shell).
                 //
-                // Values with arguments are split on whitespace. This
-                // does not honor Windows CLI quoting rules; users who
-                // need quoted arguments should use the direct command
-                // form, which takes an argv array as-is.
+                // Values with arguments are split using Windows
+                // command-line quoting rules, so paths containing
+                // spaces can be double-quoted:
+                //
+                //   command = "C:\Program Files\Git\bin\bash.exe" -i -l
+                //
+                // Users who need argv passed through with no parsing
+                // at all should use the direct command form.
                 //
                 // Note we don't free any of the memory below since it is
                 // allocated in the arena.
@@ -2008,11 +2154,20 @@ fn execCommand(
                             try alloc.dupe(u8, v)
                     else
                         try alloc.dupe(u8, v);
-                    try args.append(alloc, try alloc.dupeSentinel(u8, argv0), 0);
+                    try args.append(alloc, try alloc.dupeSentinel(u8, argv0, 0));
                 } else {
-                    var it = std.mem.tokenizeAny(u8, v, " \t");
+                    // Zig 0.16 removed std.process.ArgIteratorGeneral; the
+                    // replacement Windows iterator consumes a UTF-16 command
+                    // line and applies real Windows quoting rules.
+                    const cmd_w = std.unicode.wtf8ToWtf16LeAlloc(alloc, v) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.InvalidWtf8 => return error.SystemError,
+                    };
+                    defer alloc.free(cmd_w);
+                    var it = try std.process.Args.Iterator.Windows.init(alloc, cmd_w);
+                    defer it.deinit();
                     while (it.next()) |tok| {
-                        try args.append(alloc, try alloc.dupeSentinel(u8, tok), 0);
+                        try args.append(alloc, try alloc.dupeSentinel(u8, tok, 0));
                     }
                 }
                 break :shell try args.toOwnedSlice(alloc);
@@ -2294,6 +2449,30 @@ test "execCommand windows: shell with args is split on whitespace" {
     try testing.expectEqualStrings("~", result[1]);
 }
 
+test "execCommand windows: quoted path with spaces stays one token" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try execCommand(
+        alloc,
+        .{ .shell = "\"C:\\Program Files\\Git\\bin\\bash.exe\" -i -l" },
+        struct {
+            fn get(_: Allocator) !PasswdEntry {
+                return .{};
+            }
+        },
+    );
+
+    try testing.expectEqual(3, result.len);
+    try testing.expectEqualStrings("C:\\Program Files\\Git\\bin\\bash.exe", result[0]);
+    try testing.expectEqualStrings("-i", result[1]);
+    try testing.expectEqualStrings("-l", result[2]);
+}
+
 test "execCommand windows: direct command is passed through unchanged" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
 
@@ -2314,6 +2493,23 @@ test "execCommand windows: direct command is passed through unchanged" {
     try testing.expectEqual(2, result.len);
     try testing.expectEqualStrings("C:\\tools\\foo.exe", result[0]);
     try testing.expectEqualStrings("arg with spaces", result[1]);
+}
+
+test "Windows read thread quit pipe uses native handles" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const pipe = try internal_os.pipe();
+    defer closeReadThreadPipe(pipe[0]);
+    defer closeReadThreadPipe(pipe[1]);
+    signalReadThreadQuit(pipe[1]);
+    var available: windows.DWORD = 0;
+    try testing.expect(windows.exp.kernel32.PeekNamedPipe(pipe[0], null, 0, null, &available, null) != windows.FALSE);
+    try testing.expectEqual(@as(windows.DWORD, 1), available);
+    var byte: [1]u8 = undefined;
+    var read: windows.DWORD = 0;
+    try testing.expect(windows.exp.kernel32.ReadFile(pipe[0], &byte, byte.len, &read, null) != windows.FALSE);
+    try testing.expectEqual(@as(windows.DWORD, 1), read);
+    try testing.expectEqual(@as(u8, 'x'), byte[0]);
 }
 
 // Variables that another terminal set for its own programs must not reach

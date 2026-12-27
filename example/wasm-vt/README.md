@@ -8,7 +8,7 @@ contents as plain text using the Ghostty VT library from WebAssembly.
 First, build the WebAssembly module:
 
 ```bash
-zig build -Demit-lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
+zig build -Demit-lib-vt -Dtarget=wasm32-freestanding -Doptimize=small
 ```
 
 This will create `zig-out/bin/ghostty-vt.wasm`.

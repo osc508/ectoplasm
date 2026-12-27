@@ -1054,6 +1054,9 @@ palette: Palette = .{},
 ///
 /// On X11, blur can only be enabled when using the KWin compositor
 /// as a part of KDE Plasma.
+///
+/// On Windows, numeric intensity is ignored: any positive integer or `true`
+/// enables the same OS-controlled blur material.
 @"background-blur": BackgroundBlur = .false,
 
 /// The opacity level (opposite of transparency) of an unfocused split.
@@ -2550,10 +2553,10 @@ keybind: Keybinds = .{},
 /// * `none` - Do not copy selected text automatically.
 ///
 /// * `primary` - Copy to the selection clipboard only. On Linux this is the
-///   primary selection that middle-click pastes. On macOS this is a separate
-///   pasteboard private to Ghostty that the `paste_from_selection` action
-///   (Paste Selection in the Edit menu) reads, so selecting text does not
-///   replace the contents of the system clipboard. (Available since: 1.4.0)
+///   primary selection that middle-click pastes. On Windows and macOS the
+///   selection clipboard is private to Ghostty. The `paste_from_selection`
+///   action reads it across panes and windows. On macOS, Paste Selection is
+///   also available in the Edit menu. (Available since: 1.4.0)
 ///
 /// * `clipboard` - Copy text to the system clipboard only. Before 1.4.0 this
 ///   value copied to the selection clipboard as well; use `both` for that.
@@ -2587,7 +2590,7 @@ keybind: Keybinds = .{},
 /// The action to take when the user middle-clicks on the terminal surface.
 ///
 /// Valid values:
-///   * `primary-paste` - Paste from the selection clipboard on Linux.
+///   * `primary-paste` - Paste from the selection clipboard on Linux and Windows.
 ///      Does nothing on macOS.
 ///   * `clipboard-paste` - Paste from the system clipboard.
 ///   * `ignore` - Do nothing, ignore the middle click.
@@ -2660,7 +2663,7 @@ keybind: Keybinds = .{},
 /// On Linux, if this is `true`, Ghostty can delay quitting fully until a
 /// configurable amount of time has passed after the last window is closed.
 /// See the documentation of `quit-after-last-window-closed-delay`.
-@"quit-after-last-window-closed": bool = builtin.target.os.tag == .linux,
+@"quit-after-last-window-closed": bool = builtin.target.os.tag == .linux or builtin.target.os.tag == .windows,
 
 /// Controls how long Ghostty will stay running after the last open surface has
 /// been closed. This only has an effect if `quit-after-last-window-closed` is
@@ -2751,7 +2754,7 @@ keybind: Keybinds = .{},
 /// `1h1h` is equivalent to `2h`. This is confusing and should be avoided.
 /// A future update may disallow this.
 ///
-/// This configuration is only supported on macOS. Linux doesn't
+/// This configuration is supported on macOS and Windows. Linux doesn't
 /// support undo operations at all so this configuration has no
 /// effect.
 ///
@@ -3303,16 +3306,18 @@ keybind: Keybinds = .{},
 ///    for instance under the "Sound > Alert Sound" setting in GNOME,
 ///    or the "Accessibility > System Bell" settings in KDE Plasma.
 ///
-///    On macOS, this plays the system alert sound.
+///    On macOS and Windows, this plays the system alert sound.
 ///
 ///  * `audio`
 ///
-///    Play a custom sound. (Available since 1.3.0 on macOS)
+///    Play a custom sound. Windows uses the audio codecs installed on the system.
+///    Available since 1.3.0 on macOS.
 ///
 ///  * `attention` *(enabled by default)*
 ///
 ///    Request the user's attention when Ghostty is unfocused, until it has
-///    received focus again. On macOS, this will bounce the app icon in the
+///    received focus again. On Windows, this flashes the taskbar button.
+///    On macOS, this will bounce the app icon in the
 ///    dock once. On Linux, the behavior depends on the desktop environment
 ///    and/or the window manager/compositor:
 ///
@@ -4005,9 +4010,18 @@ term: []const u8 = "xterm-ghostty",
 /// Available since: 1.2.0
 @"async-backend": AsyncBackend = .auto,
 
-/// Control the auto-update functionality of Ghostty. This is only supported
-/// on macOS currently, since Linux builds are distributed via package
-/// managers that are not centrally controlled by Ghostty.
+/// Control the auto-update functionality of Ghostty. This is supported on
+/// macOS and Windows. Linux builds are distributed via package managers
+/// that are not centrally controlled by Ghostty.
+///
+/// On Windows, automatic checks run at startup and once a day after that, at
+/// most once per hour. If unset, this is `check`. An explicit
+/// `check_for_updates` action always checks, even with `off` or a recent check.
+/// Only a copy that the installer put there can be updated from within
+/// Ghostty: with `check`, clicking the notification installs the update, and
+/// with `download` it is installed without asking. Open terminals keep running
+/// on the old version until you close them. For a portable copy, both values
+/// only notify.
 ///
 /// Checking or downloading an update does not send any information to
 /// the project beyond standard network information mandated by the
@@ -4022,12 +4036,13 @@ term: []const u8 = "xterm-ghostty",
 ///  * `check` - Check for updates and notify the user if an update is
 ///    available, but do not automatically download or install the update.
 ///  * `download` - Check for updates, automatically download the update,
-///    notify the user, but do not automatically install the update.
+///    and notify the user. On macOS, do not automatically install the update.
+///    On Windows, also install it, as described above.
 ///
-/// If unset, we defer to Sparkle's default behavior, which respects the
+/// On macOS, if unset, we defer to Sparkle's default behavior, which respects the
 /// preference stored in the standard user defaults (`defaults(1)`).
 ///
-/// Changing this value at runtime works after a small delay.
+/// On macOS, changing this value at runtime works after a small delay.
 @"auto-update": ?AutoUpdate = null,
 
 /// The release channel to use for auto-updates.
@@ -4048,7 +4063,11 @@ term: []const u8 = "xterm-ghostty",
 ///
 /// Changing this value at runtime takes effect at the next update check.
 ///
-/// This only works on macOS since only macOS has an auto-update feature.
+/// Ghostty never installs an older version. After changing `tip` to `stable`,
+/// the current version stays until a newer stable release exists.
+///
+/// This only works on macOS and Windows since only they have an auto-update
+/// feature.
 @"auto-update-channel": ?build_config.ReleaseChannel = null,
 
 /// This is set by the CLI parser for deinit.
@@ -4961,7 +4980,7 @@ pub fn finalize(self: *Config) !void {
 
     // Apprt-specific defaults
     switch (build_config.app_runtime) {
-        .none => {},
+        .none, .win32 => {},
         .gtk => {
             switch (self.@"gtk-single-instance") {
                 .true, .false => {},
@@ -6943,6 +6962,23 @@ pub const Keybinds = struct {
                 .{ .key = .{ .unicode = 'w' }, .mods = .{ .ctrl = true, .shift = true } },
                 .{ .close_tab = .this },
             );
+            // Undo and redo exist in the macOS and Windows applications.
+            // The bindings are performable so that the keys reach the
+            // terminal program when there is nothing to undo or redo.
+            if (comptime builtin.target.os.tag == .windows) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .undo = {} },
+                    .{ .performable = true },
+                );
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .redo = {} },
+                    .{ .performable = true },
+                );
+            }
             try self.set.putFlags(
                 alloc,
                 .{ .key = .{ .physical = .arrow_left }, .mods = .{ .ctrl = true, .shift = true } },
@@ -8976,6 +9012,7 @@ pub const ShellIntegration = enum {
     elvish,
     fish,
     nushell,
+    powershell,
     zsh,
 };
 
@@ -9439,7 +9476,7 @@ pub const GtkTitlebarStyle = enum(c_int) {
             .{ .name = "GhosttyGtkTitlebarStyle" },
         ),
 
-        .none => void,
+        .none, .win32 => void,
     };
 };
 
@@ -10167,7 +10204,7 @@ pub const WindowDecoration = enum(c_int) {
             .{ .name = "GhosttyConfigWindowDecoration" },
         ),
 
-        .none => void,
+        .none, .win32 => void,
     };
 
     pub fn parseCLI(input_: ?[]const u8) !WindowDecoration {
@@ -11410,6 +11447,22 @@ test "compatibility: copy-on-select true and false" {
 
         try testing.expectEqual(CopyOnSelect.none, cfg.@"copy-on-select");
     }
+}
+
+test "Windows binds undo and redo by default" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    // A performable binding has no reverse mapping, so look up the keys.
+    const undo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(undo.value_ptr.leaf.action == .undo);
+    try testing.expect(undo.value_ptr.leaf.flags.performable);
+    const redo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(redo.value_ptr.leaf.action == .redo);
+    try testing.expect(redo.value_ptr.leaf.flags.performable);
 }
 
 test "copy-on-select default uses the selection clipboard on Linux and macOS" {

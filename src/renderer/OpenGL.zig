@@ -12,7 +12,10 @@ const configpkg = @import("../config.zig");
 const rendererpkg = @import("../renderer.zig");
 const Renderer = rendererpkg.GenericRenderer(OpenGL);
 const Dmabuf = @import("Dmabuf.zig");
-pub const Device = @import("opengl/Device.zig");
+const is_wgl = apprt.runtime == apprt.win32;
+const w32 = if (is_wgl) @import("../apprt/win32/win32.zig") else struct {};
+pub const Device = if (is_wgl) @import("opengl/WGLDevice.zig") else @import("opengl/Device.zig");
+const WindowsPresentation = @import("opengl/WindowsPresentation.zig");
 
 pub const GraphicsAPI = OpenGL;
 pub const Target = @import("opengl/Target.zig");
@@ -26,7 +29,6 @@ pub const Texture = @import("opengl/Texture.zig");
 pub const shaders = @import("opengl/shaders.zig");
 
 pub const custom_shader_target: shadertoy.Target = .glsl;
-// The fragCoord for OpenGL shaders is +Y = up.
 pub const custom_shader_y_is_down = false;
 
 /// Triple-buffering gives the GPU room to pipeline renders without
@@ -34,26 +36,53 @@ pub const custom_shader_y_is_down = false;
 pub const swap_chain_count = 3;
 
 const log = std.log.scoped(.opengl);
-
 /// We require at least OpenGL 4.3
 pub const MIN_VERSION_MAJOR = 4;
 pub const MIN_VERSION_MINOR = 3;
 
-alloc: std.mem.Allocator,
-
-/// Alpha blending mode
+alloc: Allocator,
 blending: configpkg.Config.AlphaBlending,
 
 /// The shared render device.
 device: *const Device,
 
-egl_context: *gl.egl.Context,
+egl_context: if (is_wgl) void else *gl.egl.Context,
+windows_presentation: if (is_wgl) ?WindowsPresentation else void = if (is_wgl) null else {},
+windows_composition_unavailable: bool = false,
+windows_hwnd: if (is_wgl) ?std.os.windows.HWND else void = if (is_wgl) null else {},
+windows_surface: if (is_wgl) ?*apprt.Surface else void = if (is_wgl) null else {},
+presented_overlay: if (is_wgl) u32 else void = if (is_wgl) 0 else {},
+presented_bell_width: if (is_wgl) u32 else void = if (is_wgl) 0 else {},
+context_loaded: bool = false,
+
+pub fn presentationChanged(self: *const OpenGL) bool {
+    return if (comptime is_wgl)
+        self.windows_surface.?.split_overlay.load(.monotonic) != self.presented_overlay or
+            self.windows_surface.?.bell.border_width.load(.monotonic) != self.presented_bell_width
+    else
+        false;
+}
 
 pub fn init(
     alloc: Allocator,
     device: *const Device,
     opts: rendererpkg.Options,
 ) !OpenGL {
+    // WGL contexts belong to native surfaces. GPU resources are now created
+    // lazily on the render thread, so initialization must not bind the context
+    // on the GUI thread or require an EGL installation on Windows.
+    if (comptime is_wgl) {
+        const surface = opts.rt_surface;
+        return .{
+            .alloc = alloc,
+            .blending = opts.config.blending,
+            .device = device,
+            .egl_context = {},
+            .windows_hwnd = surface.hwnd,
+            .windows_surface = surface,
+        };
+    }
+
     const display = device.display;
 
     // Bind to OpenGL API explicitly before we create the context,
@@ -90,8 +119,12 @@ pub fn init(
 }
 
 pub fn deinit(self: *OpenGL) void {
-    self.device.display.releaseCurrent();
-    self.egl_context.destroy(self.device.display) catch {};
+    if (comptime is_wgl) {
+        if (self.windows_presentation) |*presentation| presentation.deinit();
+    } else {
+        self.device.display.releaseCurrent();
+        self.egl_context.destroy(self.device.display) catch {};
+    }
     self.* = undefined;
 }
 
@@ -172,6 +205,13 @@ fn prepareContext(getProcAddress: anytype) !void {
     const minor = gl.glad.versionMinor(@intCast(version));
     errdefer gl.glad.unload();
     log.info("loaded OpenGL {}.{}", .{ major, minor });
+    if (comptime is_wgl) {
+        const get_string = gl.glad.context.GetString.?;
+        const renderer = get_string(gl.c.GL_RENDERER);
+        const driver = get_string(gl.c.GL_VERSION);
+        if (renderer != null and driver != null)
+            log.info("WGL renderer={s} driver={s}", .{ std.mem.span(renderer), std.mem.span(driver) });
+    }
 
     // Need to check version before trying to enable it
     if (major < MIN_VERSION_MAJOR or
@@ -199,23 +239,55 @@ fn prepareContext(getProcAddress: anytype) !void {
 /// here we (re)bind it to this thread and load the thread-local glad
 /// function pointers so all subsequent GL work on this thread is valid.
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
-    _ = surface;
+    if (comptime is_wgl) {
+        const hdc = surface.hdc orelse return error.InvalidSurface;
+        const hglrc = surface.hglrc orelse return error.InvalidSurface;
+        if (w32.wglMakeCurrent(hdc, hglrc) == 0) return error.WGLMakeCurrentFailed;
+        errdefer _ = w32.wglMakeCurrent(null, null);
+        try prepareContext(null);
+        self.context_loaded = true;
+        return;
+    }
     try self.device.display.makeCurrent(null, null, self.egl_context);
     // Load our function pointers for this thread's threadlocal.
     try prepareContext(&gl.egl.getProcAddress);
+    self.context_loaded = true;
 }
 
 /// Callback called by renderer.Thread when it exits. Called on the render
 /// thread; unbinds the context from this thread so it can be destroyed on
 /// the main thread.
 pub fn threadExit(self: *OpenGL) void {
-    self.device.display.releaseCurrent();
-    gl.glad.unload();
+    if (comptime is_wgl) {
+        _ = w32.wglMakeCurrent(null, null);
+    } else {
+        self.device.display.releaseCurrent();
+    }
+    if (self.context_loaded) {
+        gl.glad.unload();
+        self.context_loaded = false;
+    }
 }
 
 /// Get the current size of the runtime surface.
 pub fn surfaceSize(self: *const OpenGL) !struct { width: u32, height: u32 } {
-    _ = self;
+    if (comptime is_wgl) {
+        // While a pane's window changes its size, the picture covers the
+        // old and the new window.
+        if (self.windows_surface) |surface| {
+            if (surface.heldSize()) |size| return .{ .width = size.width, .height = size.height };
+        }
+        // GL_VIEWPORT can still describe the previous frame while WM_SIZE
+        // is in flight. Query the window associated with this thread's DC.
+        const hdc = w32.wglGetCurrentDC() orelse return error.NoCurrentContext;
+        const hwnd = w32.WindowFromDC(hdc) orelse return error.NoWindow;
+        var rect: w32.RECT = undefined;
+        if (w32.GetClientRect(hwnd, &rect) == 0) return error.NoWindow;
+        return .{
+            .width = @intCast(@max(0, rect.right - rect.left)),
+            .height = @intCast(@max(0, rect.bottom - rect.top)),
+        };
+    }
     var viewport: [4]gl.c.GLint = undefined;
     gl.glad.context.GetIntegerv.?(gl.c.GL_VIEWPORT, &viewport);
     return .{
@@ -235,6 +307,14 @@ pub fn setViewport(self: *const OpenGL, width: u32, height: u32) void {
     };
 }
 
+/// The presenter is valid only while its creating WGL context is current.
+pub fn gpuResourcesReleased(self: *OpenGL) void {
+    if (comptime !is_wgl) return;
+    if (self.windows_presentation) |*presentation| presentation.deinit();
+    self.windows_presentation = null;
+    self.windows_surface.?.invalidatePresentedFrame();
+}
+
 /// Actions taken before doing anything in `drawFrame`.
 ///
 /// Right now there's nothing we need to do for OpenGL.
@@ -242,12 +322,7 @@ pub fn drawFrameStart(self: *OpenGL) void {
     _ = self;
 }
 
-/// Actions taken after `drawFrame` is done.
-///
-/// Right now there's nothing we need to do for OpenGL.
-pub fn drawFrameEnd(self: *OpenGL) void {
-    _ = self;
-}
+pub fn drawFrameEnd(_: *OpenGL) void {}
 
 pub fn initShaders(
     self: *const OpenGL,
@@ -279,6 +354,47 @@ pub fn present(
     target: Target,
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
+    if (comptime is_wgl) {
+        const surface = self.windows_surface.?;
+        errdefer surface.invalidatePresentedFrame();
+
+        if (surface.transparency_supported and self.windows_composition_unavailable) {
+            surface.requestOpaquePresentation();
+            return error.CompositionUnavailable;
+        }
+        if (self.windows_presentation == null) {
+            const hwnd = if (surface.transparency_supported)
+                self.windows_hwnd orelse return error.InvalidSurface
+            else
+                null;
+            var presentation = try WindowsPresentation.init(self.alloc, hwnd);
+            if (hwnd != null and !presentation.compositionSupported()) {
+                const hr = presentation.unavailable_hresult orelse @as(i32, @bitCast(@as(u32, 0x80004005)));
+                log.warn(
+                    "Windows transparency unavailable; switching to an opaque background (DirectComposition HRESULT=0x{x:0>8})",
+                    .{@as(u32, @bitCast(hr))},
+                );
+                presentation.deinit();
+                self.windows_composition_unavailable = true;
+                surface.requestOpaquePresentation();
+                return error.CompositionUnavailable;
+            }
+            self.windows_presentation = presentation;
+        }
+
+        const presentation = &self.windows_presentation.?;
+        const overlay = surface.split_overlay.load(.monotonic);
+        const border = surface.bell.border_width.load(.monotonic);
+        try presentation.present(target, self.blending, @bitCast(overlay), border);
+        if (!presentation.compositionSupported()) {
+            const hdc = w32.wglGetCurrentDC() orelse return error.NoCurrentContext;
+            if (w32.SwapBuffers(hdc) == 0) return error.SwapBuffersFailed;
+        }
+        surface.signalFrameDrawn(@intCast(target.width), @intCast(target.height));
+        self.presented_overlay = overlay;
+        self.presented_bell_width = border;
+        return;
+    }
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
     if (presentation_health == .healthy) {
@@ -301,7 +417,7 @@ pub fn present(
 }
 
 /// A finished frame exported for presentation by the apprt.
-pub const ExportedFrame = union(enum) {
+pub const ExportedFrame = if (is_wgl) void else union(enum) {
     dmabuf: Dmabuf,
     memory: Memory,
 
