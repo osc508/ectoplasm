@@ -1,0 +1,1317 @@
+//! What UI Automation clients see of the tree that a program describes its
+//! interface with (OSC 508, https://osc508.github.io/spec/): the nodes as
+//! elements, which one has the focus, and what to tell clients when a new
+//! tree comes. Accessibility.zig owns this and its lock, and the COM objects
+//! of the nodes are in accessibility.cpp.
+//!
+//! Nothing here calls Windows or reads a clock. `update` takes the time and
+//! returns the events to raise, so that they can go out without a lock.
+//!
+//! Sync with: `SemanticTreePresenter` in the macOS app and
+//! `surface_semantic_tree.zig` in the GTK one. What screen readers on Windows
+//! need was worked out in the Windows Terminal version of this.
+const SemanticTree = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const osc508 = @import("../../terminal/main.zig").osc508;
+const CoreSurface = @import("../../Surface.zig");
+const Snapshot = CoreSurface.SemanticTreeSnapshot;
+const Node = osc508.Node;
+
+/// Names an element. A node keeps its instance for as long as it stays in
+/// the tree as the same kind of control. A program can use an id again for
+/// something else, which has to be another element for clients.
+pub const Ref = extern struct {
+    id: u32 = 0,
+    instance: u32 = 0,
+
+    /// The terminal pane, which the tree hangs under.
+    pub const pane: Ref = .{};
+    /// Speaks the announcements of programs that have no tree. NVDA ignores
+    /// notifications from a terminal other than for its text.
+    pub const speaker: Ref = .{ .id = 0, .instance = 1 };
+    const first_instance = 2;
+
+    pub fn eql(a: Ref, b: Ref) bool {
+        return a.id == b.id and a.instance == b.instance;
+    }
+};
+
+/// UI Automation's control types.
+pub const ControlType = enum(i32) {
+    button = 50000,
+    checkbox = 50002,
+    combobox = 50003,
+    edit = 50004,
+    hyperlink = 50005,
+    image = 50006,
+    list_item = 50007,
+    list = 50008,
+    menu = 50009,
+    menu_bar = 50010,
+    menu_item = 50011,
+    progress_bar = 50012,
+    radio_button = 50013,
+    scroll_bar = 50014,
+    slider = 50015,
+    spinner = 50016,
+    status_bar = 50017,
+    tab = 50018,
+    tab_item = 50019,
+    text = 50020,
+    tool_bar = 50021,
+    tool_tip = 50022,
+    tree = 50023,
+    tree_item = 50024,
+    group = 50026,
+    data_grid = 50028,
+    data_item = 50029,
+    document = 50030,
+    pane = 50033,
+    table = 50036,
+    separator = 50038,
+
+    /// These follow the ARIA mappings that browsers use,
+    /// https://www.w3.org/TR/core-aam/.
+    const roles = std.StaticStringMap(ControlType).initComptime(.{
+        .{ "alertdialog", .pane },           .{ "button", .button },
+        .{ "cell", .data_item },             .{ "checkbox", .checkbox },
+        .{ "code", .text },                  .{ "columnheader", .data_item },
+        .{ "combobox", .combobox },          .{ "dialog", .pane },
+        .{ "document", .document },          .{ "grid", .data_grid },
+        .{ "gridcell", .data_item },         .{ "heading", .text },
+        .{ "image", .image },                .{ "link", .hyperlink },
+        .{ "list", .list },                  .{ "listbox", .list },
+        .{ "listitem", .list_item },         .{ "menu", .menu },
+        .{ "menubar", .menu_bar },           .{ "menuitem", .menu_item },
+        .{ "menuitemcheckbox", .menu_item }, .{ "menuitemradio", .menu_item },
+        .{ "meter", .progress_bar },         .{ "option", .list_item },
+        .{ "paragraph", .text },             .{ "progressbar", .progress_bar },
+        .{ "radio", .radio_button },         .{ "row", .data_item },
+        .{ "rowheader", .data_item },        .{ "scrollbar", .scroll_bar },
+        .{ "searchbox", .edit },             .{ "separator", .separator },
+        .{ "slider", .slider },              .{ "spinbutton", .spinner },
+        .{ "status", .status_bar },          .{ "switch", .button },
+        .{ "tab", .tab_item },               .{ "table", .table },
+        .{ "tablist", .tab },                .{ "tabpanel", .pane },
+        .{ "terminal", .document },          .{ "text", .text },
+        .{ "textbox", .edit },               .{ "toolbar", .tool_bar },
+        .{ "tooltip", .tool_tip },           .{ "tree", .tree },
+        .{ "treeitem", .tree_item },
+    });
+
+    fn of(node: *const Node) ControlType {
+        // A combo box that takes typing is an edit control, as the one inside
+        // a native combo box is. NVDA echoes typing in nothing else.
+        if (eql(node.role, "combobox") and isTextField(node)) return .edit;
+        return roles.get(node.role) orelse .group;
+    }
+};
+
+/// The properties and events of UI Automation that change.
+pub const Property = enum(i32) {
+    name = 30005,
+    is_enabled = 30010,
+    help_text = 30013,
+    value = 30045,
+    range_value = 30047,
+    expand_state = 30070,
+    is_selected = 30079,
+    toggle_state = 30086,
+};
+pub const EventId = enum(i32) {
+    focus_changed = 20005,
+    selected = 20012,
+    text_selection_changed = 20014,
+    text_changed = 20015,
+};
+pub const Processing = enum(c_int) { important_all, important_most_recent, all, most_recent };
+
+/// Something to tell clients. Text belongs to `Events`.
+pub const Event = union(enum) {
+    structure_changed,
+    plain: struct { ref: Ref, id: EventId },
+    string: struct { ref: Ref, property: Property, old: []const u8, new: []const u8 },
+    /// A boolean or an enum.
+    integer: struct { ref: Ref, property: Property, old: i32, new: i32 },
+    number: struct { ref: Ref, property: Property, old: f64, new: f64 },
+    notification: struct { ref: Ref, processing: Processing, text: []const u8 },
+};
+
+pub const Events = struct {
+    arena: ArenaAllocator,
+    list: std.ArrayList(Event) = .empty,
+
+    pub fn init(gpa: Allocator) Events {
+        return .{ .arena = .init(gpa) };
+    }
+
+    pub fn deinit(self: *Events) void {
+        self.arena.deinit();
+    }
+
+    fn add(self: *Events, event: Event) Allocator.Error!void {
+        const alloc = self.arena.allocator();
+        var copy = event;
+        switch (copy) {
+            .string => |*v| {
+                v.old = try alloc.dupe(u8, v.old);
+                v.new = try alloc.dupe(u8, v.new);
+            },
+            .notification => |*v| v.text = try alloc.dupe(u8, v.text),
+            else => {},
+        }
+        try self.list.append(alloc, copy);
+    }
+};
+
+/// When to say something that keeps changing. What follows a key press is an
+/// answer to it, so that is said at once. Anything else waits a second after
+/// the last time, or it would never stop talking.
+const Pace = struct {
+    said_at: ?u64 = null,
+
+    const gap_after_key = 100;
+    const gap = 1000;
+
+    /// How long to wait, in milliseconds.
+    fn wait(self: Pace, now: u64, key_at: u64) u64 {
+        const said_at = self.said_at orelse return 0;
+        return (said_at + @as(u64, if (key_at > said_at) gap_after_key else gap)) -| now;
+    }
+};
+
+/// A tree as of an update. Everything in it is in `arena`.
+const View = struct {
+    arena: ArenaAllocator,
+    snapshot: Snapshot,
+    nodes: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
+    /// What is shown, in the order of reading.
+    order: std.ArrayList(*const Node) = .empty,
+    /// The row of the viewport that bounds count from.
+    top: i64,
+
+    const Entry = struct {
+        node: *const Node,
+        type: ControlType,
+        /// 0 for a node that is not shown, because it or something around it
+        /// is hidden.
+        instance: u32 = 0,
+        /// 0 for the root.
+        parent: u32 = 0,
+    };
+
+    fn get(self: *const View, id: u32) ?*const Node {
+        return if (self.nodes.getPtr(id)) |entry| entry.node else null;
+    }
+
+    fn ref(self: *const View, id: u32) ?Ref {
+        const entry = self.nodes.getPtr(id) orelse return null;
+        return if (entry.instance == 0) null else .{ .id = id, .instance = entry.instance };
+    }
+
+    fn shown(self: *const View, id: u32) bool {
+        return self.ref(id) != null;
+    }
+
+    fn replaces(self: *const View) bool {
+        return self.snapshot.tree.presentation == .replace;
+    }
+};
+
+gpa: Allocator,
+/// Null without a tree, or when all of it is hidden.
+view: ?View = null,
+next_instance: u32 = Ref.first_instance,
+/// Whether the speaker is needed, and so an element of the pane.
+has_speaker: bool = false,
+/// The element with the focus. The pane itself if that has it, or if nothing
+/// in the pane does.
+focus: Ref = .pane,
+focus_at: u64 = 0,
+/// The name of it that clients know.
+focus_name: std.ArrayList(u8) = .empty,
+focus_name_pace: Pace = .{},
+/// The current item of a text field that keeps the focus, and what was said.
+active: ?Said = null,
+live: std.AutoHashMapUnmanaged(u32, Said) = .empty,
+/// Until when only alerts are announced.
+quiet_until: u64 = 0,
+/// What waits to be announced, with the current item of a text field first.
+news_item: std.ArrayList(u8) = .empty,
+news: std.ArrayList([]const u8) = .empty,
+news_assertive: bool = false,
+news_pace: Pace = .{},
+
+const Said = struct {
+    id: u32,
+    hash: u64 = no_text,
+    pace: Pace = .{},
+
+    const no_text = hashOf("");
+    fn hashOf(text: []const u8) u64 {
+        return std.hash.Wyhash.hash(0, text);
+    }
+};
+
+pub fn init(gpa: Allocator) SemanticTree {
+    return .{ .gpa = gpa };
+}
+
+pub fn deinit(self: *SemanticTree) void {
+    if (self.view) |*view| view.arena.deinit();
+    self.focus_name.deinit(self.gpa);
+    self.live.deinit(self.gpa);
+    self.clearNews();
+    self.news_item.deinit(self.gpa);
+    self.news.deinit(self.gpa);
+    self.* = undefined;
+}
+
+pub const Input = struct {
+    /// The tree, allocated with the arena that goes with it.
+    snapshot: ?Snapshot = null,
+    announcements: []const osc508.Announcement = &.{},
+    now: u64,
+    /// When the user last pressed a key, and whether that key moves through
+    /// a list.
+    key_at: u64 = 0,
+    key_moves: bool = false,
+    pane_focused: bool = true,
+    /// The pane got the focus since the last update, and clients were not
+    /// told about it.
+    pane_gained_focus: bool = false,
+};
+
+/// Take the latest tree, and append what to tell clients to `events`. Always
+/// takes `arena`. Returns the milliseconds after which to update again, for
+/// what has to wait, or null.
+pub fn update(self: *SemanticTree, arena: ArenaAllocator, input: Input, events: *Events) Allocator.Error!?u64 {
+    const next = try self.buildView(arena, input.snapshot);
+    var old = self.view;
+    self.view = next;
+    defer if (old) |*view| view.arena.deinit();
+    const before: ?*const View = if (old) |*view| view else null;
+    const view: ?*const View = if (self.view) |*v| v else null;
+
+    if (try structureChanged(events.arena.allocator(), before, view)) try events.add(.structure_changed);
+    if (before != null and view != null) {
+        for (view.?.order.items) |node| {
+            const ref = view.?.ref(node.id).?;
+            if (!ref.eql(before.?.ref(node.id) orelse continue)) continue;
+            try addChanges(events, ref, before.?, before.?.get(node.id).?, view.?, node);
+        }
+    }
+
+    var wait: Wait = .{};
+    if (view) |v| {
+        try self.updateShown(before, v, input, events, &wait);
+    } else {
+        self.live.clearRetainingCapacity();
+        self.active = null;
+        const had_focus = self.focus.id != 0;
+        try self.setFocus(.pane, input, events);
+        if (!had_focus and input.pane_gained_focus and input.pane_focused)
+            try events.add(.{ .plain = .{ .ref = .pane, .id = .focus_changed } });
+    }
+    for (input.announcements) |a| try self.addNews(a.text, a.assertive);
+    try self.announce(input, events, &wait);
+    return wait.ms;
+}
+
+/// The shortest of the waits.
+const Wait = struct {
+    ms: ?u64 = null,
+
+    fn atMost(self: *Wait, ms: u64) void {
+        self.ms = @min(self.ms orelse ms, ms);
+    }
+
+    /// Whether it is time to say something again. If not, there will be
+    /// another update when it is.
+    fn may(self: *Wait, pace: *Pace, input: Input) bool {
+        const ms = pace.wait(input.now, input.key_at);
+        if (ms > 0) {
+            self.atMost(ms);
+            return false;
+        }
+        pace.said_at = input.now;
+        return true;
+    }
+};
+
+fn buildView(self: *SemanticTree, arena: ArenaAllocator, snapshot: ?Snapshot) Allocator.Error!?View {
+    var view: View = .{ .arena = arena, .snapshot = undefined, .top = 0 };
+    errdefer view.arena.deinit();
+    view.snapshot = snapshot orelse {
+        view.arena.deinit();
+        return null;
+    };
+    const alloc = view.arena.allocator();
+    const tree = &view.snapshot.tree;
+    if (tree.region) |region|
+        view.top = @as(i64, view.snapshot.grid.cursor_row) - @as(i64, region.above());
+
+    try view.nodes.ensureTotalCapacity(alloc, @intCast(tree.nodes.len));
+    for (tree.nodes) |*node| view.nodes.putAssumeCapacity(node.id, .{ .node = node, .type = .of(node) });
+    for (tree.nodes) |*node| for (node.children) |child| {
+        if (view.nodes.getPtr(child)) |entry| entry.parent = node.id;
+    };
+
+    var todo: std.ArrayList(u32) = .empty;
+    try todo.append(alloc, tree.root);
+    while (todo.pop()) |id| {
+        const entry = view.nodes.getPtr(id) orelse continue;
+        if (entry.node.hidden or entry.instance != 0) continue;
+        entry.instance = instance: {
+            if (self.view) |*old| if (old.nodes.getPtr(id)) |was| {
+                if (was.instance != 0 and was.type == entry.type and eql(was.node.role, entry.node.role))
+                    break :instance was.instance;
+            };
+            const new = self.next_instance;
+            self.next_instance = if (new == std.math.maxInt(u32)) Ref.first_instance else new + 1;
+            break :instance new;
+        };
+        try view.order.append(alloc, entry.node);
+        try appendReversed(alloc, &todo, entry.node.children);
+    }
+    if (!view.shown(tree.root)) {
+        view.arena.deinit();
+        return null;
+    }
+    return view;
+}
+
+fn structureChanged(tmp: Allocator, before: ?*const View, now: ?*const View) Allocator.Error!bool {
+    const a = before orelse return now != null;
+    const b = now orelse return true;
+    // Everything that is shown is reached from the roots, so comparing the
+    // children on the way finds every difference.
+    var todo: std.ArrayList(u32) = .empty;
+    defer todo.deinit(tmp);
+    if (a.snapshot.tree.root != b.snapshot.tree.root) return true;
+    try todo.append(tmp, b.snapshot.tree.root);
+    while (todo.pop()) |id| {
+        const was = a.ref(id);
+        const is = b.ref(id);
+        if (was == null and is == null) continue;
+        if (was == null or is == null or !was.?.eql(is.?)) return true;
+        const children = b.get(id).?.children;
+        if (!std.mem.eql(u32, a.get(id).?.children, children)) return true;
+        try todo.appendSlice(tmp, children);
+    }
+    return false;
+}
+
+/// What is different about a node, except for its name.
+fn addChanges(
+    events: *Events,
+    ref: Ref,
+    before: *const View,
+    was: *const Node,
+    now: *const View,
+    is: *const Node,
+) Allocator.Error!void {
+    const tmp = events.arena.allocator();
+    // The description can be the text of another node, so it can change when
+    // this one does not.
+    try addString(events, ref, .help_text, try helpText(tmp, before, was), try helpText(tmp, now, is));
+    try addInteger(events, ref, .is_enabled, @intFromBool(!was.disabled), @intFromBool(!is.disabled));
+    if (was.value != null and is.value != null)
+        try addString(events, ref, .value, was.value.?, is.value.?);
+    if (hasText(was) and hasText(is)) {
+        const edited = !std.mem.eql(u8, was.value orelse "", is.value orelse "");
+        if (edited) try events.add(.{ .plain = .{ .ref = ref, .id = .text_changed } });
+        if (edited or !std.meta.eql(was.sel, is.sel))
+            try events.add(.{ .plain = .{ .ref = ref, .id = .text_selection_changed } });
+    }
+    if (was.num != null and is.num != null and was.num.? != is.num.?)
+        try events.add(.{ .number = .{ .ref = ref, .property = .range_value, .old = was.num.?, .new = is.num.? } });
+    if (toggleState(was)) |a| if (toggleState(is)) |b| try addInteger(events, ref, .toggle_state, a, b);
+    if (was.expanded != null and is.expanded != null)
+        try addInteger(events, ref, .expand_state, expandState(was), expandState(is));
+    const selected = is.selected orelse false;
+    if ((was.selected orelse false) != selected) {
+        try addInteger(events, ref, .is_selected, @intFromBool(!selected), @intFromBool(selected));
+        if (selected) try events.add(.{ .plain = .{ .ref = ref, .id = .selected } });
+    }
+}
+
+fn addString(events: *Events, ref: Ref, property: Property, old: []const u8, new: []const u8) Allocator.Error!void {
+    if (std.mem.eql(u8, old, new)) return;
+    try events.add(.{ .string = .{ .ref = ref, .property = property, .old = old, .new = new } });
+}
+
+fn addInteger(events: *Events, ref: Ref, property: Property, old: i32, new: i32) Allocator.Error!void {
+    if (old == new) return;
+    try events.add(.{ .integer = .{ .ref = ref, .property = property, .old = old, .new = new } });
+}
+
+/// The focus, names and live regions of a tree that is shown.
+fn updateShown(
+    self: *SemanticTree,
+    before: ?*const View,
+    view: *const View,
+    input: Input,
+    events: *Events,
+    wait: *Wait,
+) Allocator.Error!void {
+    const tmp = events.arena.allocator();
+    const tree = &view.snapshot.tree;
+
+    // The focus is the focused node, or the item that a list which keeps the
+    // focus says is current. If it is hidden, it is the nearest node around
+    // it that is not.
+    var focus = if (view.get(tree.focus) != null) tree.focus else tree.root;
+    const usable = view.shown(focus);
+    while (!view.shown(focus)) focus = view.nodes.getPtr(focus).?.parent;
+    const focused = view.get(focus).?;
+    const active: ?u32 = if (usable) active: {
+        const id = focused.active orelse break :active null;
+        break :active if (view.shown(id)) id else null;
+    } else null;
+    if (active) |id| if (!isTextField(focused)) {
+        focus = id;
+    };
+
+    // Ticking an item often changes a count too. A screen reader says the
+    // count first, unless it comes a little later.
+    if (before) |b| if (focus == self.focus.id) if (b.get(focus)) |was| {
+        if (was.checked != view.get(focus).?.checked) self.quiet_until = input.now + 150;
+    };
+    try self.setFocus(if (input.pane_focused) view.ref(focus).? else .pane, input, events);
+
+    // Names come after the focus, so that a screen reader does not say the
+    // new name of something the user has just left.
+    if (before) |b| for (view.order.items) |node| {
+        const ref = view.ref(node.id).?;
+        if (ref.eql(self.focus) or !ref.eql(b.ref(node.id) orelse continue)) continue;
+        try addString(events, ref, .name, try nameOf(tmp, b, b.get(node.id).?), try nameOf(tmp, view, node));
+    };
+    // It does say that of what has the focus, but not all of fifty.
+    if (self.focus.id != 0) {
+        const latest = try nameOf(tmp, view, view.get(self.focus.id).?);
+        if (!std.mem.eql(u8, latest, self.focus_name.items) and wait.may(&self.focus_name_pace, input)) {
+            try addString(events, self.focus, .name, self.focus_name.items, latest);
+            try self.setFocusName(latest);
+        }
+    }
+
+    // The focus stays in a text field while the user moves through a list
+    // that it filters, so they would not hear the current item without this.
+    if (active != null and isTextField(focused)) {
+        const text = try textOf(tmp, view, active.?);
+        const hash = Said.hashOf(text);
+        var said = self.active orelse Said{ .id = 0 };
+        if ((said.id != active.? or said.hash != hash) and wait.may(&said.pace, input)) {
+            self.news_item.clearRetainingCapacity();
+            try self.news_item.appendSlice(self.gpa, text);
+            said.id = active.?;
+            said.hash = hash;
+        }
+        self.active = said;
+    } else self.active = null;
+
+    try self.updateLive(before == null, view, input, events, wait);
+}
+
+fn updateLive(
+    self: *SemanticTree,
+    first: bool,
+    view: *const View,
+    input: Input,
+    events: *Events,
+    wait: *Wait,
+) Allocator.Error!void {
+    var live: std.AutoHashMapUnmanaged(u32, Said) = .empty;
+    errdefer live.deinit(self.gpa);
+    for (view.order.items) |node| {
+        const liveness = livenessOf(node);
+        if (liveness == .off) continue;
+        const old = self.live.get(node.id);
+        var said = old orelse Said{ .id = node.id };
+        const text = try textOf(events.arena.allocator(), view, node.id);
+        const hash = Said.hashOf(text);
+
+        // A screen reader says by itself what changes about the focus, other
+        // than text it can edit. And what is there when a program appears is
+        // not news, unless it is an alert.
+        const heard = node.id == self.focus.id and !hasText(node);
+        if (heard or text.len == 0 or (old == null and first and liveness != .assertive)) {
+            said.hash = hash;
+        } else if (said.hash != hash) {
+            if (liveness != .assertive and input.now < self.quiet_until) {
+                wait.atMost(self.quiet_until - input.now);
+            } else if (wait.may(&said.pace, input)) {
+                said.hash = hash;
+                try self.addNews(text, liveness == .assertive);
+            }
+        }
+        try live.put(self.gpa, node.id, said);
+    }
+    self.live.deinit(self.gpa);
+    self.live = live;
+}
+
+fn setFocus(self: *SemanticTree, ref: Ref, input: Input, events: *Events) Allocator.Error!void {
+    if (self.focus.eql(ref)) return;
+    self.focus = ref;
+    self.focus_at = input.now;
+    self.focus_name_pace = .{};
+    if (ref.id != 0) {
+        const view = &self.view.?;
+        try self.setFocusName(try nameOf(events.arena.allocator(), view, view.get(ref.id).?));
+    } else if (!input.pane_focused) return;
+    try events.add(.{ .plain = .{ .ref = ref, .id = .focus_changed } });
+}
+
+fn setFocusName(self: *SemanticTree, text: []const u8) Allocator.Error!void {
+    try self.focus_name.ensureTotalCapacity(self.gpa, text.len);
+    self.focus_name.clearRetainingCapacity();
+    self.focus_name.appendSliceAssumeCapacity(text);
+}
+
+fn addNews(self: *SemanticTree, text: []const u8, assertive: bool) Allocator.Error!void {
+    if (text.len == 0) return;
+    const copy = try self.gpa.dupe(u8, text);
+    errdefer self.gpa.free(copy);
+    // Of a flood, the last few are enough.
+    if (self.news.items.len == 4) self.gpa.free(self.news.orderedRemove(0));
+    try self.news.append(self.gpa, copy);
+    self.news_assertive = self.news_assertive or assertive;
+}
+
+fn clearNews(self: *SemanticTree) void {
+    for (self.news.items) |text| self.gpa.free(text);
+    self.news.clearRetainingCapacity();
+    self.news_item.clearRetainingCapacity();
+    self.news_assertive = false;
+}
+
+/// Only the pane in use gets to speak. It speaks through the node with the
+/// focus, or through the speaker.
+fn announce(self: *SemanticTree, input: Input, events: *Events, wait: *Wait) Allocator.Error!void {
+    if (!input.pane_focused) self.clearNews();
+    if (self.news_item.items.len == 0 and self.news.items.len == 0) return;
+
+    // Everything goes in one notification, and not right after another. Of
+    // several at the same moment, UI Automation only passes the first on to
+    // clients that let it coalesce events, as NVDA does. What comes with a
+    // new focus is held back too, or the new focus would cut it off.
+    const gap_after_focus = 150;
+    const ms = @max(self.news_pace.wait(input.now, input.now), (self.focus_at + gap_after_focus) -| input.now);
+    if (ms > 0) return wait.atMost(ms);
+    self.news_pace.said_at = input.now;
+
+    // NVDA reads the line of a text field again after an arrow key, in case
+    // the caret moved to another. When the key was for the list, this cuts
+    // that short. After typing, it would cut off the echo of the key.
+    const interrupts = self.news_item.items.len > 0 and input.key_moves;
+    var text: std.ArrayList(u8) = .empty;
+    const tmp = events.arena.allocator();
+    try text.appendSlice(tmp, self.news_item.items);
+    for (self.news.items) |news| try appendPart(tmp, &text, news, ", ");
+
+    var ref = self.focus;
+    if (ref.id == 0) {
+        ref = .speaker;
+        if (!self.has_speaker) {
+            self.has_speaker = true;
+            if (self.view == null) try events.add(.structure_changed);
+        }
+    }
+    try events.add(.{ .notification = .{
+        .ref = ref,
+        .processing = if (interrupts)
+            (if (self.news_assertive) .important_most_recent else .most_recent)
+        else
+            (if (self.news_assertive) .important_all else .all),
+        .text = text.items,
+    } });
+    self.clearNews();
+}
+
+//---------------------------------------------------------------
+// What clients ask
+
+/// Whether the tree stands in for the text of the pane, which would say
+/// everything twice.
+pub fn replacesText(self: *const SemanticTree) bool {
+    return if (self.view) |*view| view.replaces() else false;
+}
+
+pub const Direction = enum(c_int) { parent, next, previous, first_child, last_child };
+
+/// The element next to another one, or null if there is none.
+pub fn navigate(self: *const SemanticTree, from: Ref, direction: Direction) error{Closed}!?Ref {
+    if (from.id == 0) {
+        if (!from.eql(.pane)) return if (direction == .parent) .pane else null;
+        if (direction != .first_child and direction != .last_child) return null;
+        if (self.view) |*view| return view.ref(view.snapshot.tree.root);
+        return if (self.has_speaker) .speaker else null;
+    }
+    const view, const entry = try self.find(from);
+    switch (direction) {
+        .parent => return if (entry.parent == 0 or from.id == view.snapshot.tree.root) .pane else view.ref(entry.parent),
+        .first_child => {
+            for (entry.node.children) |id| if (view.ref(id)) |ref| return ref;
+            return null;
+        },
+        .last_child => {
+            var i = entry.node.children.len;
+            while (i > 0) {
+                i -= 1;
+                if (view.ref(entry.node.children[i])) |ref| return ref;
+            }
+            return null;
+        },
+        .next, .previous => {
+            if (from.id == view.snapshot.tree.root) return null;
+            const siblings = (view.get(entry.parent) orelse return null).children;
+            var i = std.mem.findScalar(u32, siblings, from.id) orelse return null;
+            if (direction == .next) {
+                for (siblings[i + 1 ..]) |id| if (view.ref(id)) |ref| return ref;
+            } else while (i > 0) {
+                i -= 1;
+                if (view.ref(siblings[i])) |ref| return ref;
+            }
+            return null;
+        },
+    }
+}
+
+fn find(self: *const SemanticTree, ref: Ref) error{Closed}!struct { *const View, *const View.Entry } {
+    const view = if (self.view) |*view| view else return error.Closed;
+    const entry = view.nodes.getPtr(ref.id) orelse return error.Closed;
+    if (entry.instance == 0 or entry.instance != ref.instance) return error.Closed;
+    return .{ view, entry };
+}
+
+pub fn nodeOf(self: *const SemanticTree, ref: Ref) error{Closed}!*const Node {
+    return (try self.find(ref))[1].node;
+}
+
+/// What a client can ask about an element, other than text. The layout
+/// matches accessibility.cpp.
+pub const Info = extern struct {
+    control_type: ControlType,
+    flags: Flags,
+    pos: i32 = 0,
+    size: i32 = 0,
+    level: i32 = 0,
+    live: i32 = 0,
+    toggle_state: i32 = 0,
+    expand_state: i32 = expand_leaf,
+    num: f64 = 0,
+    min: f64 = 0,
+    max: f64 = 100,
+    step: f64 = 1,
+
+    pub const Flags = packed struct(u32) {
+        enabled: bool = true,
+        focused: bool = false,
+        focusable: bool = false,
+        password: bool = false,
+        required: bool = false,
+        invalid: bool = false,
+        dialog: bool = false,
+        heading: bool = false,
+        /// Whether it is more than something that holds others together.
+        control: bool = true,
+        invoke: bool = false,
+        toggle: bool = false,
+        selection_item: bool = false,
+        selected: bool = false,
+        selection: bool = false,
+        multiselectable: bool = false,
+        expandable: bool = false,
+        scroll_item: bool = false,
+        value: bool = false,
+        text: bool = false,
+        range_value: bool = false,
+        /// The user cannot type in it.
+        readonly: bool = true,
+        /// The user cannot change its number.
+        range_readonly: bool = true,
+        _: u10 = 0,
+    };
+};
+
+pub fn info(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }!Info {
+    if (ref.eql(.speaker)) return .{ .control_type = .status_bar, .flags = .{} };
+    const view, const entry = try self.find(ref);
+    const node = entry.node;
+    const accepts = view.snapshot.accepts;
+    const role = node.role;
+    const text_field = isTextField(node);
+    const focused = ref.eql(self.focus);
+    const named = (try self.name(tmp, ref)).len > 0;
+    const toggle = toggleState(node);
+    return .{
+        .control_type = entry.type,
+        .flags = .{
+            .enabled = !node.disabled,
+            .focused = focused,
+            .focusable = !node.disabled and
+                (focused or node.actions.len > 0 or text_field or node.selected != null),
+            .password = node.protected,
+            .required = node.required,
+            .invalid = node.invalid,
+            .dialog = eql(role, "dialog") or eql(role, "alertdialog"),
+            .heading = eql(role, "heading"),
+            // So does a row.
+            .control = (entry.type != .group and !eql(role, "row")) or named,
+            .invoke = toggle == null and can(node, accepts, "click"),
+            .toggle = toggle != null,
+            // Without this field nobody knows, and a screen reader would say
+            // that it is not selected.
+            .selection_item = node.selected != null,
+            .selected = node.selected orelse false,
+            .selection = isContainer(node),
+            .multiselectable = node.multiselectable,
+            .expandable = node.expanded != null,
+            .scroll_item = can(node, accepts, "scroll_into_view"),
+            // A value that is the name already would be said twice.
+            .value = text_field or
+                (!hasText(node) and node.value != null and (node.label != null or node.labelled_by.len > 0)),
+            .text = hasText(node),
+            .range_value = node.num != null,
+            .readonly = node.readonly or !text_field,
+            .range_readonly = !can(node, accepts, "set_value") and !can(node, accepts, "increment"),
+        },
+        .pos = count(node.pos),
+        .size = count(node.size),
+        .level = count(node.level),
+        .live = @backingInt(livenessOf(node)),
+        .toggle_state = toggle orelse 0,
+        .expand_state = expandState(node),
+        .num = node.num orelse 0,
+        .min = node.min orelse 0,
+        .max = node.max orelse 100,
+        .step = node.step orelse 1,
+    };
+}
+
+fn count(value: ?u32) i32 {
+    return std.math.cast(i32, value orelse 0) orelse std.math.maxInt(i32);
+}
+
+/// The text may point into the tree.
+pub fn name(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }![]const u8 {
+    if (ref.eql(.speaker)) return "";
+    const view, const entry = try self.find(ref);
+    const text = try nameOf(tmp, view, entry.node);
+    if (text.len > 0 or ref.id != view.snapshot.tree.root) return text;
+    return view.snapshot.tree.name;
+}
+
+pub fn help(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }![]const u8 {
+    if (ref.eql(.speaker)) return "";
+    const view, const entry = try self.find(ref);
+    return helpText(tmp, view, entry.node);
+}
+
+/// The nearest element around this one that selects among others.
+pub fn container(self: *const SemanticTree, ref: Ref) error{Closed}!?Ref {
+    const view, const entry = try self.find(ref);
+    var id = entry.parent;
+    while (view.nodes.getPtr(id)) |parent| : (id = parent.parent)
+        if (isContainer(parent.node)) return view.ref(id);
+    return null;
+}
+
+/// The selected elements below this one, in the order of the tree.
+pub fn selection(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }![]const Ref {
+    const view, const entry = try self.find(ref);
+    var result: std.ArrayList(Ref) = .empty;
+    var todo: std.ArrayList(u32) = .empty;
+    try appendReversed(tmp, &todo, entry.node.children);
+    while (todo.pop()) |id| {
+        const child = view.ref(id) orelse continue;
+        const node = view.get(id).?;
+        if (node.selected orelse false) try result.append(tmp, child);
+        try appendReversed(tmp, &todo, node.children);
+    }
+    return result.items;
+}
+
+fn appendReversed(alloc: Allocator, list: *std.ArrayList(u32), ids: []const u32) Allocator.Error!void {
+    try list.appendSlice(alloc, ids);
+    std.mem.reverse(u32, list.items[list.items.len - ids.len ..]);
+}
+
+/// Cells from the top left of the viewport: the columns and rows where it
+/// starts and ends.
+pub const Cells = struct {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+
+    fn join(a: ?Cells, b: Cells) Cells {
+        const v = a orelse return b;
+        return .{
+            .left = @min(v.left, b.left),
+            .top = @min(v.top, b.top),
+            .right = @max(v.right, b.right),
+            .bottom = @max(v.bottom, b.bottom),
+        };
+    }
+};
+
+/// Where an element is: its bounds, or else what the elements in it cover.
+/// Null if none of them say.
+pub fn cells(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }!?Cells {
+    if (ref.eql(.speaker)) return null;
+    const view, _ = try self.find(ref);
+    var result: ?Cells = null;
+    var todo: std.ArrayList(u32) = .empty;
+    defer todo.deinit(tmp);
+    try todo.append(tmp, ref.id);
+    while (todo.pop()) |id| {
+        if (!view.shown(id)) continue;
+        const node = view.get(id).?;
+        const bounds = node.bounds orelse {
+            try todo.appendSlice(tmp, node.children);
+            continue;
+        };
+        const top = view.top + bounds[1];
+        result = .join(result, .{
+            .left = bounds[0],
+            .top = top,
+            .right = @as(i64, bounds[0]) + bounds[2],
+            .bottom = top + bounds[3],
+        });
+    }
+    return result;
+}
+
+/// The innermost element at a cell, or null if there is only the pane.
+pub fn at(self: *const SemanticTree, tmp: Allocator, col: i64, row: i64) error{ Closed, OutOfMemory }!?Ref {
+    const view = if (self.view) |*view| view else return null;
+    var found: ?Ref = null;
+    var next = view.ref(view.snapshot.tree.root);
+    while (next) |ref| {
+        const area = try self.cells(tmp, ref) orelse break;
+        if (col < area.left or col >= area.right or row < area.top or row >= area.bottom) break;
+        found = ref;
+        next = null;
+        // What comes later is on top.
+        for (view.get(ref.id).?.children) |id| {
+            const child = view.ref(id) orelse continue;
+            const inside = try self.cells(tmp, child) orelse continue;
+            if (col >= inside.left and col < inside.right and row >= inside.top and row < inside.bottom) next = child;
+        }
+    }
+    return found;
+}
+
+//---------------------------------------------------------------
+// Nodes
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+fn isAny(role: []const u8, comptime roles: []const []const u8) bool {
+    inline for (roles) |r| if (eql(role, r)) return true;
+    return false;
+}
+
+fn isTextField(node: *const Node) bool {
+    return isAny(node.role, &.{ "textbox", "searchbox" }) or
+        (eql(node.role, "combobox") and (node.value != null or node.sel != null) and !node.readonly);
+}
+
+fn isContainer(node: *const Node) bool {
+    return isAny(node.role, &.{ "listbox", "tablist", "tree", "grid" });
+}
+
+/// Whether it has text that a client can move through. Without a caret there
+/// is nothing to follow, and reading the value is all that is left.
+fn hasText(node: *const Node) bool {
+    return node.sel != null and
+        (isTextField(node) or (node.value != null and isAny(node.role, &.{ "document", "code", "log" })));
+}
+
+fn livenessOf(node: *const Node) osc508.Live {
+    if (node.live) |live| return live;
+    if (eql(node.role, "alert")) return .assertive;
+    if (eql(node.role, "status")) return .polite;
+    return .off;
+}
+
+/// Whether the program can be asked to do this. The session checks again
+/// when it is.
+fn can(node: *const Node, accepts: osc508.Accepts, action: []const u8) bool {
+    if (node.disabled or !node.accepts(action)) return false;
+    return if (eql(action, "set_value")) accepts.text else accepts.numeric;
+}
+
+/// UI Automation's ToggleState, or null for what cannot be toggled.
+fn toggleState(node: *const Node) ?i32 {
+    if (node.checked) |checked| return switch (checked) {
+        .false => 0,
+        .true => 1,
+        .mixed => 2,
+    };
+    return @intFromBool(node.pressed orelse return null);
+}
+
+const expand_leaf = 3;
+
+/// UI Automation's ExpandCollapseState.
+fn expandState(node: *const Node) i32 {
+    return @intFromBool(node.expanded orelse return expand_leaf);
+}
+
+/// The label, what the nodes that label it say, or for things that are only
+/// text, the text.
+fn nameOf(tmp: Allocator, view: *const View, node: *const Node) Allocator.Error![]const u8 {
+    if (node.label) |label| return label;
+    const names = try textOfAll(tmp, view, node.labelled_by);
+    if (names.len > 0) return names;
+    if (livenessOf(node) != .off or
+        isAny(node.role, &.{ "text", "option", "listitem", "paragraph", "heading", "cell", "gridcell" }))
+        return node.value orelse "";
+    return "";
+}
+
+/// The description in the program's own words, or what the nodes that
+/// describe it say, as in browsers. An empty field has its placeholder.
+fn helpText(tmp: Allocator, view: *const View, node: *const Node) Allocator.Error![]const u8 {
+    if (node.description) |description| return description;
+    const text = try textOfAll(tmp, view, node.described_by);
+    if (text.len > 0) return text;
+    if (node.value) |value| if (value.len > 0) return "";
+    return node.placeholder orelse "";
+}
+
+/// What nodes that another one refers to say. They may be hidden.
+fn textOfAll(tmp: Allocator, view: *const View, ids: []const u32) Allocator.Error![]const u8 {
+    var all: std.ArrayList(u8) = .empty;
+    for (ids) |id| {
+        const node = view.get(id) orelse continue;
+        try appendPart(tmp, &all, node.label orelse node.value orelse "", " ");
+    }
+    return all.items;
+}
+
+/// What a node and everything shown below it says.
+fn textOf(tmp: Allocator, view: *const View, id: u32) Allocator.Error![]const u8 {
+    var all: std.ArrayList(u8) = .empty;
+    var todo: std.ArrayList(u32) = .empty;
+    try todo.append(tmp, id);
+    while (todo.pop()) |next| {
+        if (!view.shown(next)) continue;
+        const node = view.get(next).?;
+        try appendPart(tmp, &all, node.label orelse "", ", ");
+        try appendPart(tmp, &all, node.value orelse "", ", ");
+        try appendReversed(tmp, &todo, node.children);
+    }
+    return all.items;
+}
+
+fn appendPart(tmp: Allocator, all: *std.ArrayList(u8), text: []const u8, separator: []const u8) Allocator.Error!void {
+    if (text.len == 0) return;
+    if (all.items.len > 0) try all.appendSlice(tmp, separator);
+    try all.appendSlice(tmp, text);
+}
+
+//---------------------------------------------------------------
+// Tests
+
+const testing = std.testing;
+
+/// A tree that a program updates, as clients see it.
+const TestTree = struct {
+    source: ?osc508.Tree = null,
+    tree: SemanticTree = .init(testing.allocator),
+    now: u64 = 10_000,
+    accepts: osc508.Accepts = .{ .numeric = true, .text = true },
+    wait: ?u64 = null,
+
+    fn deinit(self: *TestTree) void {
+        if (self.source) |*source| source.deinit();
+        self.tree.deinit();
+    }
+
+    const Options = struct {
+        /// Milliseconds since the last update.
+        after: u64 = 5000,
+        /// The user pressed a key just before it.
+        key: enum { none, other, moves } = .none,
+        focused: bool = true,
+        gained_focus: bool = false,
+        announcements: []const osc508.Announcement = &.{},
+    };
+
+    /// Apply an update, or only let time pass if it is empty, and expect
+    /// these events, one on each line.
+    fn expect(self: *TestTree, json: []const u8, options: Options, expected: []const u8) !void {
+        if (json.len > 0) {
+            var arena: ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const change: osc508.Update = try .parse(arena.allocator(), json);
+            const next: osc508.Tree = try .apply(testing.allocator, if (self.source) |*v| v else null, &change);
+            if (self.source) |*source| source.deinit();
+            self.source = next;
+        }
+        self.now += options.after;
+
+        var arena: ArenaAllocator = .init(testing.allocator);
+        const snapshot: ?Snapshot = if (self.source) |*source| .{
+            .tree = source.snapshot(arena.allocator()) catch |err| {
+                arena.deinit();
+                return err;
+            },
+            .accepts = self.accepts,
+            .grid = .{ .x = 0, .y = 0, .cell_width = 10, .cell_height = 20, .cursor_row = 9 },
+        } else null;
+        var events: Events = .init(testing.allocator);
+        defer events.deinit();
+        self.wait = try self.tree.update(arena, .{
+            .snapshot = snapshot,
+            .announcements = options.announcements,
+            .now = self.now,
+            .key_at = if (options.key == .none) 0 else self.now,
+            .key_moves = options.key == .moves,
+            .pane_focused = options.focused,
+            .pane_gained_focus = options.gained_focus,
+        }, &events);
+
+        var actual: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer actual.deinit();
+        const w = &actual.writer;
+        for (events.list.items) |event| {
+            if (actual.written().len > 0) try w.writeByte('\n');
+            switch (event) {
+                .structure_changed => try w.writeAll("structure"),
+                .plain => |v| try w.print("{d} {t}", .{ v.ref.id, v.id }),
+                .string => |v| try w.print("{d} {t} '{s}' '{s}'", .{ v.ref.id, v.property, v.old, v.new }),
+                .integer => |v| try w.print("{d} {t} {d} {d}", .{ v.ref.id, v.property, v.old, v.new }),
+                .number => |v| try w.print("{d} {t} {d} {d}", .{ v.ref.id, v.property, v.old, v.new }),
+                .notification => |v| try w.print("{d} {t} '{s}'", .{ v.ref.id, v.processing, v.text }),
+            }
+        }
+        try testing.expectEqualStrings(expected, actual.written());
+    }
+
+    fn ref(self: *TestTree, id: u32) Ref {
+        return self.tree.view.?.ref(id).?;
+    }
+
+    fn expectName(self: *TestTree, id: u32, expected: []const u8) !void {
+        var arena: ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectEqualStrings(expected, try self.tree.name(arena.allocator(), self.ref(id)));
+    }
+
+    fn infoOf(self: *TestTree, id: u32) !Info {
+        var arena: ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        return self.tree.info(arena.allocator(), self.ref(id));
+    }
+};
+
+const test_menu =
+    \\{"full":true,"seq":1,"root":1,"focus":2,"name":"Menu","nodes":[
+    \\{"id":1,"role":"group","children":[2,5]},
+    \\{"id":2,"role":"listbox","label":"Fruit","active":3,"children":[3,4]},
+    \\{"id":3,"role":"option","label":"Apple","selected":true,"actions":["click"]},
+    \\{"id":4,"role":"option","label":"Banana","selected":false,"actions":["click"]},
+    \\{"id":5,"role":"status","value":"2 items"}]}
+;
+
+test "semantic tree: the focus is the current item of a list" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect("", .{}, "");
+    // What a status bar says at the start is not news.
+    try t.expect(test_menu, .{},
+        \\structure
+        \\3 focus_changed
+    );
+    try testing.expect(t.tree.replacesText());
+    try t.expect("", .{}, "");
+    try t.expect(
+        \\{"seq":2,"nodes":[
+        \\{"id":2,"role":"listbox","label":"Fruit","active":4,"children":[3,4]},
+        \\{"id":3,"role":"option","label":"Apple","selected":false},
+        \\{"id":4,"role":"option","label":"Banana","selected":true}]}
+    , .{ .key = .moves },
+        \\3 is_selected 1 0
+        \\4 is_selected 0 1
+        \\4 selected
+        \\4 focus_changed
+    );
+    // The program ends.
+    t.source.?.deinit();
+    t.source = null;
+    try t.expect("", .{},
+        \\structure
+        \\0 focus_changed
+    );
+}
+
+test "semantic tree: a pane without the focus is silent" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(test_menu, .{ .focused = false }, "structure");
+    try testing.expect(t.tree.focus.eql(.pane));
+    try t.expect(
+        \\{"seq":2,"nodes":[{"id":5,"role":"status","value":"3 items"}]}
+    , .{ .focused = false }, "5 value '2 items' '3 items'\n5 name '2 items' '3 items'");
+    // The node gets the focus together with the pane.
+    try t.expect("", .{ .gained_focus = true }, "3 focus_changed");
+    try t.expect("", .{ .focused = false }, "");
+}
+
+test "semantic tree: status messages wait for the focus and for each other" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(test_menu, .{}, "structure\n3 focus_changed");
+    try t.expect(
+        \\{"seq":2,"nodes":[
+        \\{"id":2,"role":"listbox","label":"Fruit","active":4,"children":[3,4]},
+        \\{"id":5,"role":"status","label":"1 chosen"}]}
+    , .{},
+        \\4 focus_changed
+        \\5 name '2 items' '1 chosen'
+    );
+    try testing.expectEqual(150, t.wait);
+    try t.expect("", .{ .after = 150 }, "4 all '1 chosen'");
+    try testing.expectEqual(null, t.wait);
+    // An alert comes at once.
+    try t.expect(
+        \\{"seq":3,"nodes":[{"id":5,"role":"status","label":"Failed","live":"assertive"}]}
+    , .{},
+        \\5 name '1 chosen' 'Failed'
+        \\4 important_all 'Failed'
+    );
+    // What changes all the time does not.
+    try t.expect(
+        \\{"seq":4,"nodes":[{"id":5,"role":"status","label":"1%"}]}
+    , .{ .after = 400 }, "5 name 'Failed' '1%'");
+    try testing.expectEqual(600, t.wait);
+    try t.expect(
+        \\{"seq":5,"nodes":[{"id":5,"role":"status","label":"2%"}]}
+    , .{ .after = 600 },
+        \\5 name '1%' '2%'
+        \\4 all '2%'
+    );
+}
+
+test "semantic tree: a text field keeps the focus while the user moves through its list" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(
+        \\{"full":true,"seq":1,"root":1,"focus":2,"name":"t","nodes":[
+        \\{"id":1,"role":"group","children":[2,3]},
+        \\{"id":2,"role":"combobox","label":"Search","value":"a","sel":{"anchor":1,"focus":1}},
+        \\{"id":3,"role":"listbox","children":[4,5]},
+        \\{"id":4,"role":"option","label":"alpha","selected":true},
+        \\{"id":5,"role":"option","label":"beta","selected":false}]}
+    , .{},
+        \\structure
+        \\2 focus_changed
+    );
+    // NVDA echoes typing in edit controls.
+    try testing.expectEqual(ControlType.edit, (try t.infoOf(2)).control_type);
+    try t.expect(
+        \\{"seq":2,"nodes":[{"id":2,"role":"combobox","label":"Search","value":"a","active":4,"sel":{"anchor":1,"focus":1}}]}
+    , .{ .key = .moves }, "2 most_recent 'alpha'");
+    try t.expect(
+        \\{"seq":3,"nodes":[{"id":2,"role":"combobox","label":"Search","value":"ab","active":5,"sel":{"anchor":2,"focus":2}}]}
+    , .{ .key = .other },
+        \\2 value 'a' 'ab'
+        \\2 text_changed
+        \\2 text_selection_changed
+        \\2 all 'beta'
+    );
+}
+
+test "semantic tree: a program without a tree speaks through an element of its own" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try testing.expectEqual(null, try t.tree.navigate(.pane, .first_child));
+    try t.expect("", .{ .announcements = &.{
+        .{ .text = "one", .assertive = false },
+        .{ .text = "two", .assertive = false },
+    } },
+        \\structure
+        \\0 all 'one, two'
+    );
+    try testing.expect((try t.tree.navigate(.pane, .first_child)).?.eql(.speaker));
+    try testing.expect((try t.tree.navigate(.speaker, .parent)).?.eql(.pane));
+}
+
+test "semantic tree: an id that is used again is another element" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(test_menu, .{}, "structure\n3 focus_changed");
+    const old = t.ref(5);
+    try t.expect(
+        \\{"seq":2,"nodes":[{"id":5,"role":"status","value":"2 items","description":"d"}]}
+    , .{}, "5 help_text '' 'd'");
+    try testing.expect(old.eql(t.ref(5)));
+    try t.expect(
+        \\{"seq":3,"nodes":[{"id":5,"role":"button","label":"OK"}]}
+    , .{}, "structure");
+    try testing.expect(!old.eql(t.ref(5)));
+    try testing.expectError(error.Closed, t.tree.nodeOf(old));
+}
+
+test "semantic tree: hidden nodes are left out, but can label others" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(
+        \\{"full":true,"seq":1,"root":1,"focus":4,"name":"t","nodes":[
+        \\{"id":1,"role":"dialog","label":"Settings","children":[2,3,5]},
+        \\{"id":2,"role":"text","value":"Volume","hidden":true},
+        \\{"id":3,"role":"slider","labelled_by":[2],"num":5,"min":0,"max":10,"actions":["increment"]},
+        \\{"id":4,"role":"button","label":"Close"},
+        \\{"id":5,"role":"group","hidden":true,"children":[4]}]}
+    , .{},
+        \\structure
+        \\1 focus_changed
+    );
+    try t.expectName(3, "Volume");
+    const root = t.ref(1);
+    const slider = t.ref(3);
+    try testing.expect((try t.tree.navigate(.pane, .last_child)).?.eql(root));
+    try testing.expect((try t.tree.navigate(root, .first_child)).?.eql(slider));
+    try testing.expect((try t.tree.navigate(root, .last_child)).?.eql(slider));
+    try testing.expectEqual(null, try t.tree.navigate(slider, .next));
+    try testing.expectEqual(null, try t.tree.navigate(slider, .previous));
+    try testing.expect((try t.tree.navigate(slider, .parent)).?.eql(root));
+    try testing.expect((try t.tree.navigate(root, .parent)).?.eql(.pane));
+
+    const about = try t.infoOf(3);
+    try testing.expect(about.flags.range_value and !about.flags.range_readonly and !about.flags.value);
+    try testing.expectEqual(5, about.num);
+    try testing.expect((try t.infoOf(1)).flags.dialog);
+    try t.expect(
+        \\{"seq":2,"nodes":[{"id":3,"role":"slider","labelled_by":[2],"num":6,"min":0,"max":10}]}
+    , .{ .key = .other }, "3 range_value 5 6");
+}
+
+test "semantic tree: where the elements are" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    // The cursor is in row 9, the last of the region's three.
+    try t.expect(
+        \\{"full":true,"seq":1,"root":1,"focus":1,"name":"t","region":{"rows":3},"nodes":[
+        \\{"id":1,"role":"group","children":[2,3]},
+        \\{"id":2,"role":"button","label":"A","bounds":[0,0,5,1]},
+        \\{"id":3,"role":"button","label":"B","bounds":[6,2,5,1]}]}
+    , .{}, "structure\n1 focus_changed");
+    const alloc = testing.allocator;
+    try testing.expectEqual(Cells{ .left = 0, .top = 7, .right = 5, .bottom = 8 }, try t.tree.cells(alloc, t.ref(2)));
+    try testing.expectEqual(Cells{ .left = 0, .top = 7, .right = 11, .bottom = 10 }, try t.tree.cells(alloc, t.ref(1)));
+    try testing.expect((try t.tree.at(alloc, 7, 9)).?.eql(t.ref(3)));
+    try testing.expect((try t.tree.at(alloc, 7, 8)).?.eql(t.ref(1)));
+    try testing.expectEqual(null, try t.tree.at(alloc, 7, 5));
+}

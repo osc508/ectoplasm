@@ -1840,6 +1840,15 @@ pub fn performAction(
             .surface => |core_surface| core_surface.rt_surface.parent_window.swapSplit(value),
         },
 
+        .semantic_tree_changed => {
+            const core_surface = switch (target) {
+                .app => return false,
+                .surface => |v| v,
+            };
+            if (core_surface.rt_surface.accessibility.load(.acquire)) |accessibility| accessibility.treeChanged();
+            return true;
+        },
+
         .resize_split => {
             switch (target) {
                 .app => {},

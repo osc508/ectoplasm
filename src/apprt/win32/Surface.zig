@@ -536,7 +536,7 @@ pub fn initWithOptions(
     self.core_surface_ready = true;
     self.core_surface_initialized = true;
     if (self.accessibility.load(.acquire)) |accessibility|
-        accessibility.attach(&self.core_surface.renderer_state);
+        accessibility.attach(&self.core_surface);
     app.requestPaletteRefresh();
 }
 /// The presenter runs on the renderer thread. Once it returns, the thread
@@ -1715,7 +1715,7 @@ pub fn handleGetObject(self: *Surface, wparam: usize, lparam: isize) ?isize {
             log.warn("could not create a UI Automation provider: {}", .{err});
             return null;
         };
-        if (self.core_surface_ready) created.attach(&self.core_surface.renderer_state);
+        if (self.core_surface_ready) created.attach(&self.core_surface);
         self.accessibility.store(created, .release);
         break :accessibility created;
     };
@@ -3262,6 +3262,7 @@ fn handleKeyEventWithNative(
         return;
     }
     self.packet_char_pending = false;
+    if (action != .release) if (self.accessibility.load(.acquire)) |accessibility| accessibility.keyPressed(vk);
 
     // Determine left/right for modifier keys using the extended key flag
     // (bit 24 of lparam), the scan code and specific left/right VK codes.

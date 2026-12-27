@@ -2167,6 +2167,8 @@ test "app stream: cancelled or aborted APC commands have no effects" {
                         .clipboard_write = .deny,
                         .clipboard_write_limit = 0,
                         .xt_checksum_report = false,
+                        .semantic_tree = .init(testing.allocator, .{}),
+                        .semantic_tree_enabled = false,
                     },
                 });
                 defer stream.deinit();
