@@ -7,7 +7,6 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 ICON = REPO / "dist/windows/ghostty.ico"
-SOURCES = REPO / "dist/windows/icon"
 # 16 to 64 cover 100% to 250% display scaling of the small and large icon
 # sizes; Explorer's large views use 256.
 SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
@@ -58,12 +57,6 @@ class WindowsIcon(unittest.TestCase):
             sizes.append(size)
         self.assertEqual(expected_offset, len(data))
         self.assertEqual(sizes, SIZES)
-
-    def test_site_icon_is_the_small_drawing(self):
-        self.assertEqual(
-            (REPO / "site/assets/favicon.svg").read_bytes(),
-            (SOURCES / "ectoplasm-small.svg").read_bytes(),
-        )
 
     def test_readme_logo_is_the_committed_png(self):
         self.assertEqual(png_size((REPO / "images/windows/icon.png").read_bytes()), (256, 256))

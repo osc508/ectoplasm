@@ -2,7 +2,7 @@ import SwiftUI
 import GhosttyKit
 import Combine
 
-/// A view that cycles through Ghostty's official icon variants.
+/// The app's icon. Ghostty cycles through variants here; this app has one.
 struct CyclingIconView: View {
     @EnvironmentObject var viewModel: AboutViewModel
 
@@ -16,18 +16,7 @@ struct CyclingIconView: View {
         .onHover { hovering in
             viewModel.isHovering = hovering
         }
-        .onTapGesture {
-            viewModel.advanceToNextIcon()
-        }
-        .contextMenu {
-            if let currentIcon = viewModel.currentIcon {
-                Button("Copy Icon Config") {
-                    NSPasteboard.general.setString("macos-icon = \(currentIcon.rawValue)", forType: .string)
-                }
-            }
-        }
         .accessibilityLabel("Ectoplasm Application Icon")
-        .accessibilityHint("Click to cycle through icon variants")
     }
 
     @ViewBuilder

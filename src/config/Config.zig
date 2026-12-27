@@ -3633,7 +3633,8 @@ keybind: Keybinds = .{},
 ///
 /// Valid values:
 ///
-///  * `official` - Use the official Ghostty icon.
+///  * `official` - Use Ectoplasm's icon. The other values below, apart from
+///    `custom`, do the same, because this app has no Ghostty artwork.
 ///  * `blueprint`, `chalkboard`, `microchip`, `glass`, `holographic`,
 ///    `paper`, `retro`, `xray` - Official variants of the Ghostty icon
 ///    hand-created by artists (no AI).

@@ -1926,8 +1926,7 @@ pub fn performAction(
 
         // The shared core copies a committed selection to the configured
         // clipboard when the gesture or selection action completes.
-        .accessibility_changed,
-        .selection_changed => return true,
+        .accessibility_changed, .selection_changed => return true,
 
         // Keep this exhaustive so upstream action additions require review.
     }

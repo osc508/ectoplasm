@@ -19,68 +19,26 @@ enum AppIcon: Equatable, Codable, Sendable {
 #if !DOCK_TILE_PLUGIN
     init?(config: Ghostty.Config) {
         switch config.macosIcon {
-        case .official:
-            return nil
-        case .blueprint:
-            self = .blueprint
-        case .chalkboard:
-            self = .chalkboard
-        case .glass:
-            self = .glass
-        case .holographic:
-            self = .holographic
-        case .microchip:
-            self = .microchip
-        case .paper:
-            self = .paper
-        case .retro:
-            self = .retro
-        case .xray:
-            self = .xray
         case .custom:
             if let data = try? Data(contentsOf: URL(filePath: config.macosCustomIcon, relativeTo: nil)) {
                 self = .custom(data)
             } else {
                 return nil
             }
-        case .customStyle:
-            // Discard saved icon name
-            // if no valid colours were found
-            guard
-                let ghostColor = config.macosIconGhostColor,
-                let screenColors = config.macosIconScreenColor
-            else {
-                return nil
-            }
-            self = .customStyle(ColorizedGhosttyIcon(screenColors: screenColors, ghostColor: ghostColor, frame: config.macosIconFrame))
+        default:
+            // The other styles are drawings of Ghostty's ghost, which this
+            // app doesn't have.
+            return nil
         }
     }
 #endif
 
     func image(in bundle: Bundle) -> NSImage? {
         switch self {
-        case .official:
-            return nil
-        case .blueprint:
-            return bundle.image(forResource: "BlueprintImage")!
-        case .chalkboard:
-            return bundle.image(forResource: "ChalkboardImage")!
-        case .glass:
-            return bundle.image(forResource: "GlassImage")!
-        case .holographic:
-            return bundle.image(forResource: "HolographicImage")!
-        case .microchip:
-            return bundle.image(forResource: "MicrochipImage")!
-        case .paper:
-            return bundle.image(forResource: "PaperImage")!
-        case .retro:
-            return bundle.image(forResource: "RetroImage")!
-        case .xray:
-            return bundle.image(forResource: "XrayImage")!
         case let .custom(file):
             return NSImage(data: file)
-        case let .customStyle(customIcon):
-            return customIcon.makeImage(in: bundle)
+        default:
+            return nil
         }
     }
 }

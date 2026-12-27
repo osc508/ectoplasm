@@ -43,16 +43,11 @@ The name is set in these places, which must change together:
 Shells learn the executable's name from `GHOSTTY_BIN_NAME`, which
 `src/termio/Exec.zig` sets from the running executable.
 
-The icon is GhostWin's own and is drawn in `dist/windows/icon/`:
-`ghostwin.svg` is the full drawing and `ghostwin-small.svg` a simplified
-one for sizes up to 32 pixels. After changing either, run
-`dist/windows/icon/build-icon.mjs` (its header says how) and commit what it
-writes: `dist/windows/ghostty.ico`, `images/windows/icon.png` and
-`site/assets/favicon.svg`. `test/win32/test_icon.py` checks that these files
-have the expected sizes and that the favicon matches its source. The icon
-must stay clearly different from Ghostty's: no `>_` face, no dot-matrix
-screen and no metal bezel. The images under `images/` other than
-`images/windows/` are upstream's and belong to the other platforms' builds.
+The icon is `images/ectoplasm/icon.png`. After changing it, run
+`images/ectoplasm/build.sh`, which makes every size for all three systems,
+and commit what it writes. `test/win32/test_icon.py` checks the Windows
+sizes. The icon must stay clearly different from Ghostty's: no ghost, no
+dot-matrix screen and no metal bezel.
 
 ## Building
 

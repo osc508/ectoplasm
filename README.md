@@ -1,3 +1,5 @@
+<img src="images/windows/icon.png" width="128" alt="">
+
 # Ectoplasm
 
 An experimental terminal for trying [OSC 508](https://github.com/osc508), which
@@ -11,8 +13,7 @@ either project. Please don't report its bugs to them.
 
 ## State
 
-There are no downloads yet, and the icon is still a placeholder. The app
-doesn't look for updates.
+There are no downloads yet, and the app doesn't look for updates.
 
 ## Building
 

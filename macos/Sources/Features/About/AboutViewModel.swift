@@ -8,14 +8,6 @@ class AboutViewModel: ObservableObject {
 
     private let icons: [Ghostty.MacOSIcon] = [
         .official,
-        .blueprint,
-        .chalkboard,
-        .microchip,
-        .glass,
-        .holographic,
-        .paper,
-        .retro,
-        .xray,
     ]
 
     func startCyclingIcons() {
