@@ -18,8 +18,8 @@ pub const Options = struct {};
 /// link has to lead there too.
 const windows_app = build_config.app_runtime == .win32;
 const product = @import("../apprt/win32/product.zig");
-const app_name = if (windows_app) product.name else "Ghostty";
-const repository = if (windows_app) product.repository else "ghostty-org/ghostty";
+const app_name = if (windows_app) product.name else "Ectoplasm";
+const repository = if (windows_app) product.repository else "osc508/ectoplasm";
 
 /// The `version` command is used to display information about Ghostty. Recognized as
 /// either `+version` or `--version`.

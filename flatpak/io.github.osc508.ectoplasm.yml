@@ -1,9 +1,9 @@
-app-id: com.mitchellh.ghostty
+app-id: io.github.osc508.ectoplasm
 runtime: org.gnome.Platform
 runtime-version: "51"
 sdk: org.gnome.Sdk
 default-branch: tip
-command: ghostty
+command: ectoplasm
 finish-args:
   # 3D rendering
   - --device=dri
@@ -40,7 +40,7 @@ modules:
         -Doptimize=ReleaseFast
         -Dcpu=baseline
         -Dflatpak=true
-        -Dinstalled-exe-path=/app/bin/ghostty
+        -Dinstalled-exe-path=/app/bin/ectoplasm
         -Dstrip=false
         -fno-sys=oniguruma
         --prefix /app

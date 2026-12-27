@@ -11,17 +11,20 @@ exe: *std.Build.Step.Compile,
 install_step: *std.Build.Step.InstallArtifact,
 
 /// The install step for the console launcher of the native Windows
-/// application, `ghostwin.com`. Null for every other build.
+/// application, `ectoplasm.com`. Null for every other build.
 launcher_install_step: ?*std.Build.Step.InstallArtifact,
 
 /// The file name of the executable, without an extension. The native
-/// Windows application is distributed as GhostWin, so its executable is
-/// `ghostwin.exe`. Every other build keeps upstream's name.
+/// Windows application and the GTK application are called ectoplasm. The
+/// helper inside the Mac application keeps upstream's name.
 ///
 /// Keep this in step with `exe_name` in `src/apprt/win32/product.zig` and
 /// with `OriginalFilename` in `dist/windows/ghostty.rc`.
 pub fn exeName(cfg: *const Config) []const u8 {
-    return if (cfg.app_runtime == .win32) "ghostwin" else "ghostty";
+    return switch (cfg.app_runtime) {
+        .win32, .gtk => "ectoplasm",
+        .none => "ghostty",
+    };
 }
 
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
@@ -89,7 +92,7 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 /// The console launcher. The executable above is a GUI-subsystem program in
 /// a release build, and a shell does not wait for one, so a CLI action typed
 /// at a prompt would share the console with the shell. A shell runs
-/// `ghostwin.com` for the bare name and waits for it; see
+/// `ectoplasm.com` for the bare name and waits for it; see
 /// `src/apprt/win32/launcher.zig`.
 fn initLauncher(b: *std.Build, cfg: *const Config) !*std.Build.Step.InstallArtifact {
     const launcher = b.addExecutable(.{

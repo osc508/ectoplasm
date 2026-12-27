@@ -1421,7 +1421,7 @@ pub const Window = extern struct {
     ) callconv(.c) ?[*:0]const u8 {
         if (title_override_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
         if (title_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
-        return glib.ext.dupeZ(u8, "Ghostty");
+        return glib.ext.dupeZ(u8, "Ectoplasm");
     }
 
     fn closureSubtitle(
@@ -2067,22 +2067,22 @@ pub const Window = extern struct {
         _: ?*glib.Variant,
         self: *Self,
     ) callconv(.c) void {
-        const name = "Ghostty";
-        const icon = "com.mitchellh.ghostty";
-        const website = "https://ghostty.org";
+        const name = "Ectoplasm";
+        const icon = "io.github.osc508.ectoplasm";
+        const website = "https://github.com/osc508/ectoplasm";
 
         adw.showAboutDialog(
             self.as(gtk.Widget),
             "application-name",
             name,
             "developer-name",
-            i18n._("Ghostty Developers"),
+            "Based on Ghostty, and not affiliated with it",
             "application-icon",
             icon,
             "version",
             build_config.version_string.ptr,
             "issue-url",
-            "https://github.com/ghostty-org/ghostty/issues",
+            "https://github.com/osc508/ectoplasm/issues",
             "website",
             website,
             @as(?*anyopaque, null),

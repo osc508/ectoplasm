@@ -5,6 +5,6 @@ MimeType=inode/directory
 Actions=RunGhosttyDir
 
 [Desktop Action RunGhosttyDir]
-Name=Open Ghostty Here
-Icon=com.mitchellh.ghostty
-Exec=ghostty +new-window --working-directory=%F
+Name=Open Ectoplasm Here
+Icon=io.github.osc508.ectoplasm
+Exec=ectoplasm +new-window --working-directory=%F

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>@APPID@</id>
+  <launchable type="desktop-id">@APPID@.desktop</launchable>
+  <name>@NAME@</name>
+  <url type="homepage">https://github.com/osc508/ectoplasm</url>
+  <url type="help">https://ghostty.org/docs</url>
+  <url type="bugtracker">https://github.com/osc508/ectoplasm/issues</url>
+  <url type="vcs-browser">https://github.com/osc508/ectoplasm</url>
+  <summary>A terminal that lets programs describe themselves to screen readers</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <content_rating type="oars-1.1" />
+  <developer id="io.github.osc508">
+    <name>OSC 508</name>
+  </developer>
+  <description>
+    <p>
+      Ectoplasm is an experimental terminal for trying OSC 508, which lets
+      programs in a terminal describe their interface to screen readers. It
+      is based on Ghostty, and not affiliated with the Ghostty project.
+    </p>
+  </description>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <requires>
+    <!--
+      Mobile/tablet AND desktop supported
+
+      Ref: https://docs.flathub.org/docs/for-app-authors/metainfo-guidelines#display-size
+    -->
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <translation type="gettext">io.github.osc508.ectoplasm</translation>
+
+</component>
