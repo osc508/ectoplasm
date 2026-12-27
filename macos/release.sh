@@ -25,11 +25,11 @@ repo=osc508/ectoplasm
 out="$PWD/macos/build/release"
 app="$out/Ectoplasm.app"
 
-# What's published has to be what's in the repositories.
+# What's signed has to be committed, and what's published has to be pushed too.
 if [[ $mode != --test ]]; then
   for dir in . "$fzf" "$fzf/../go"; do
     [[ -z $(git -C "$dir" status --porcelain) ]] || { echo "$dir has changes that aren't committed" >&2; exit 1; }
-    [[ -n $(git -C "$dir" branch -r --contains HEAD) ]] || { echo "$dir has commits that aren't pushed" >&2; exit 1; }
+    [[ $mode != --publish || -n $(git -C "$dir" branch -r --contains HEAD) ]] || { echo "$dir has commits that aren't pushed" >&2; exit 1; }
   done
 fi
 
