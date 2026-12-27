@@ -243,6 +243,41 @@ struct SemanticTreeTests {
         #expect(program.announced == [])
     }
 
+    @Test func aComboBoxIsATextFieldWhileTheUserIsInItsList() throws {
+        let nodes = [node(1, "group", ["children": [2, 3]]), node(2, "combobox", ["label": "Fruit", "value": "b", "controls": [3]]),
+                     node(3, "listbox", ["children": [4]]), node(4, "option", ["label": "Banana"])]
+        let name = NSAccessibility.Role.comboBox.description(with: nil)
+        try show(nodes, focus: 2)
+        #expect(try element(2).accessibilityRole() == .comboBox)
+        #expect(try element(2).accessibilityRoleDescription() == name)
+        try show(nodes, focus: 4)
+        #expect(try element(2).accessibilityRole() == .textField)
+        #expect(try element(2).accessibilityRoleDescription() == name)
+    }
+
+    @Test func anItemIsSaidAgainAfterTyping() throws {
+        func nodes(_ value: String) -> [[String: Any]] {
+            [node(1, "group", ["children": [2, 3]]), node(2, "combobox", ["label": "Fruit", "value": value, "controls": [3]]),
+             node(3, "listbox", ["label": "Matches", "children": [4, 5]]),
+             node(4, "option", ["label": "Blackberry", "pos": 1, "size": 2]), node(5, "option", ["label": "Blueberry", "pos": 2, "size": 2])]
+        }
+        try show(nodes("b"), focus: 2)
+        try show(nodes("b"), focus: 5)
+        #expect(program.announced == ["Matches"])
+        try show(nodes("bl"), focus: 2)
+        #expect(program.announced == [])
+        try show(nodes("bl"), focus: 5)
+        #expect(program.announced == ["Blueberry, 2 of 2, Matches"])
+        // Another item is said by VoiceOver itself.
+        try show(nodes("b"), focus: 2)
+        try show(nodes("b"), focus: 4)
+        #expect(program.announced == ["Matches"])
+        // So is the same one, within the list.
+        try show(nodes("b"), focus: 5)
+        try show(nodes("b"), focus: 4)
+        #expect(program.announced == [])
+    }
+
     @Test func openFoldersSayWhatIsInThem() throws {
         try show([
             node(1, "tree", ["children": [2, 3, 4, 5, 6]]),
