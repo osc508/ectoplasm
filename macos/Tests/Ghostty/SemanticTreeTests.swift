@@ -12,6 +12,8 @@ struct SemanticTreeTests {
         var performed: [(UInt32, String)] = []
         var posted: [(AnyObject, NSAccessibility.Notification)] = []
         var announced: [String] = []
+        /// Those that cut off what's being said.
+        var interrupted: [String] = []
         var isFocused = true
 
         func json() -> Data? {
@@ -39,7 +41,10 @@ struct SemanticTreeTests {
         ))
         presenter.later = { $1() }
         presenter.post = { element, notification, info in
-            if let text = info?[.announcement] as? String { program.announced.append(text) }
+            if let text = info?[.announcement] as? String {
+                program.announced.append(text)
+                if info?[.priority] as? Int == NSAccessibilityPriorityLevel.high.rawValue { program.interrupted.append(text) }
+            }
             program.posted.append((element as AnyObject, notification))
         }
     }
@@ -425,6 +430,47 @@ struct SemanticTreeTests {
         try button("High", ["live": "polite"])
         #expect(program.announced == ["High"])
         #expect(wait(10) == [])
+    }
+
+    @Test func aNewNameInterruptsAfterAKeyPress() throws {
+        var time = 100.0, keyAt = 0.0
+        var waiting: [() -> Void] = []
+        presenter.now = { time }
+        presenter.sinceKey = { time - keyAt }
+        presenter.later = { waiting.append($1) }
+        /// Shows a button or something else 10 ms after a key press or without
+        /// one, and returns what cut off the speech once everything was said.
+        func show(_ label: String, key: Bool = true, role: String = "button", _ fields: [String: Any] = [:]) throws -> [String] {
+            time += 10
+            program.announced = []
+            program.interrupted = []
+            if key { keyAt = time - 0.01 }
+            try self.show([node(1, "group", ["children": [2, 3]]), node(2, role, ["label": label].merging(fields) { $1 }),
+                           node(3, "option", ["label": label])], focus: 2)
+            time += 0.15
+            let timers = waiting
+            waiting = []
+            timers.forEach { $0() }
+            return program.interrupted
+        }
+
+        _ = try show("Play")
+        #expect(try show("Pause") == ["Pause"])
+        #expect(try show("Play") == ["Play"])
+        // One that changes by itself waits its turn.
+        #expect(try show("Pause", key: false) == [])
+        #expect(program.announced == ["Pause"])
+        // So does one that would cut off what else the key did.
+        #expect(try show("Play", ["pressed": true]) == [])
+        #expect(program.announced == ["Play"])
+        program.announcements = #"[{"text":"Saved","assertive":false}]"#
+        #expect(try show("Pause", ["pressed": true]) == [])
+        #expect(program.announced == ["Saved", "Pause"])
+        program.announcements = nil
+        #expect(try show("Play", ["pressed": true]) == ["Play"])
+        // And the current item of a field, which would cut off the echo.
+        _ = try show("cedar", role: "searchbox", ["active": 3])
+        #expect(try show("dune", role: "searchbox", ["active": 3, "label": "Find"]) == [])
     }
 
     @Test func hiddenNodesAreLeftOut() throws {

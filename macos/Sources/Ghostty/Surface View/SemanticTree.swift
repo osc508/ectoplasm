@@ -253,6 +253,11 @@ extension Ghostty.SemanticTree.Node {
 
     var isMenuItem: Bool { platformRole.0 == .menuItem }
 
+    /// Whether the parts that VoiceOver says by itself when they change are the same.
+    func hasSameState(as other: Self) -> Bool {
+        checked == other.checked && pressed == other.pressed && expanded == other.expanded && selected == other.selected
+    }
+
     /// The description and position, for announcements.
     var help: String? {
         var parts = [description].compactMap { $0 }
@@ -403,6 +408,9 @@ class SemanticTreePresenter {
     }
 
     private var renames = SemanticRenames()
+    /// When something was last announced, or VoiceOver was given something to
+    /// say about the state of the focused element.
+    private var spokeAt = -TimeInterval.infinity
     /// What the last item that had the focus says.
     private var lastItem: String?
 
@@ -633,6 +641,7 @@ class SemanticTreePresenter {
             oldFocus: oldFocus, oldItem: oldItem
         )
         introduce(from: oldWhereabouts)
+        if let focus = focused, focus === oldFocus, let before = oldNodes[focus.node.id], !focus.node.hasSameState(as: before) { spokeAt = now() }
         announceRenames()
         let ticked = focused.map { $0 === oldFocus && $0.node.checked != oldNodes[$0.node.id]?.checked } ?? false
         announceChanges(from: old == nil ? nil : oldText, ticked: ticked)
@@ -789,8 +798,19 @@ class SemanticTreePresenter {
         guard let wait = renames.update(textsAtUser(), now: time, keyAt: time - sinceKey()) else { return }
         later(wait) { [weak self] in
             guard let self else { return }
-            for text in renames.say(textsAtUser(), now: now()) { announce(text, assertive: false) }
+            let interrupts = renameInterrupts()
+            for text in renames.say(textsAtUser(), now: now()) { announce(text, assertive: interrupts) }
         }
+    }
+
+    /// Whether a new name answers a key press, such as Play turning into Pause.
+    /// VoiceOver would otherwise finish its hint about the button first, which
+    /// takes seconds, and only say the last of the names that came meanwhile.
+    /// It never cuts off what was said since the key, or the echo of typing.
+    private func renameInterrupts() -> Bool {
+        guard let focus = focused, !focus.node.isTextField else { return false }
+        let elapsed = sinceKey()
+        return elapsed < 1 && now() - elapsed > spokeAt
     }
 
     /// What each live region says.
@@ -840,6 +860,7 @@ class SemanticTreePresenter {
     /// Only the surface in use gets to speak.
     private func announce(_ text: String, assertive: Bool) {
         guard surfaceIsFocused, let window = view?.window else { return }
+        spokeAt = now()
         let priority: NSAccessibilityPriorityLevel = assertive ? .high : .medium
         post(window, .announcementRequested, [.announcement: text, .priority: priority.rawValue])
     }
