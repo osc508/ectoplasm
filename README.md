@@ -2,44 +2,129 @@
 
 # Ectoplasm
 
-An experimental terminal for trying [OSC 508](https://github.com/osc508), which
-lets programs in a terminal describe their interface to screen readers. It runs
-on macOS, Linux and Windows.
+Ectoplasm is an experimental terminal emulator for macOS, Linux and Windows
+that supports [OSC 508](https://osc508.github.io).
 
-Ectoplasm is a build of [Ghostty](https://github.com/ghostty-org/ghostty) with
-the OSC 508 patch, and its Windows app comes from
-[GhostWin](https://github.com/shiweis/ghostwin). It isn't affiliated with
-either project. Please don't report its bugs to them.
+OSC 508 is a draft escape sequence protocol that lets a terminal program
+describe its interface using semantics similar to ARIA alongside each frame it
+draws. OSC 508 support gives assistive technology such as screen readers access
+to a semantic tree representation of the UI instead of a grid of characters.
 
-## State
+Use Ectoplasm to try that with your own screen reader, or to test a program
+you're adding OSC 508 to.
 
-There are no downloads yet, and the app doesn't look for updates.
+Ectoplasm is [Ghostty](https://github.com/ghostty-org/ghostty) with OSC 508
+added. Its Windows app comes from
+[GhostWin](https://github.com/shiweis/ghostwin), a Windows port of Ghostty. It
+isn't affiliated with or supported by either project, so please don't report its
+problems to them.
+
+## Status
+
+There are no downloads yet, so you have to build Ectoplasm yourself. It's based
+on development versions of Ghostty and GhostWin, and it doesn't update itself.
+
+Automated checks of what each app tells screen readers pass on all three
+systems. Nobody has listened to the finished apps yet, so expect rough edges.
+
+Known problems:
+
+- On Windows, NVDA doesn't echo what you type at an ordinary shell prompt. It
+  does in the text fields of programs that support OSC 508.
+- On Windows, you need a graphics driver with OpenGL 4.3. Without one, the
+  window may stay empty.
 
 ## Building
 
-You need the version of Zig that `build.zig.zon` asks for.
+You need the version of [Zig](https://ziglang.org/download/) that
+[`build.zig.zon`](build.zig.zon) asks for, currently 0.17.1.
 
-- macOS: `macos/ectoplasm.sh` builds `macos/build/Ectoplasm.app`. It needs
-  Xcode.
-- Linux: `zig build -Doptimize=ReleaseFast` builds `zig-out/bin/ectoplasm`. It
-  needs GTK 4, libadwaita and blueprint-compiler.
-- Windows: `zig build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-  -Doptimize=ReleaseFast` builds `zig-out/bin/ectoplasm.exe`, on any of the
-  three systems.
+### macOS
+
+Install Xcode, then run:
+
+```sh
+macos/ectoplasm.sh
+open macos/build/Ectoplasm.app
+```
+
+The app is signed for use on your own Mac only.
+
+### Linux
+
+Install [the packages Ghostty needs](https://ghostty.org/docs/install/build),
+then run:
+
+```sh
+zig build -Doptimize=ReleaseFast
+zig-out/bin/ectoplasm
+```
+
+### Windows
+
+This works on Windows, and also on macOS and Linux if you want to build there
+and copy `zig-out` across:
+
+```sh
+zig build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseFast
+```
+
+The app is `zig-out\bin\ectoplasm.exe`. Keep the `share` folder beside `bin`.
+
+## Trying it out
+
+The released versions of most programs don't support OSC 508, so you need one
+that does. Our fork of fzf is a good first one. It takes
+[Go](https://go.dev/dl/) to build, and our Go library has to be in the folder
+next to it:
+
+```sh
+git clone https://github.com/osc508/go
+git clone -b osc508 https://github.com/osc508/fzf
+cd fzf
+go build
+```
+
+Turn on your screen reader, open Ectoplasm, go to the `fzf` folder and run:
+
+```sh
+./fzf
+```
+
+In PowerShell or the Windows command prompt, that's `.\fzf`.
+
+Your screen reader should announce a search field. Type to filter the files, and
+use the arrow keys to move through the results. To compare, run it again without
+OSC 508:
+
+```sh
+./fzf --no-semantic-tree
+```
+
+The [OSC 508 website](https://osc508.github.io) lists more programs, with
+recordings of different screen readers.
 
 ## Settings
 
-Settings work as they do in [Ghostty](https://ghostty.org/docs/config), but the
-folder is called `ectoplasm`, for example
-`~/.config/ectoplasm/config.ghostty`. Programs still see `TERM=xterm-ghostty`
-and `TERM_PROGRAM=ghostty`, so that they recognise what the terminal can do.
+Ectoplasm has the same [settings as Ghostty](https://ghostty.org/docs/config),
+but keeps them in a place of its own, so the two can be installed side by side:
 
-## Merging from upstream
+| System | File |
+| --- | --- |
+| macOS | `~/Library/Application Support/io.github.osc508.ectoplasm/config.ghostty` |
+| Linux | `~/.config/ectoplasm/config.ghostty` |
+| Windows | `%LOCALAPPDATA%\ectoplasm\config.ghostty` |
 
-GhostWin merges Ghostty's changes regularly, so merging GhostWin brings in
-both. Names inside the code are left as Ghostty's where nobody reads them, to
-keep those merges small.
+There's one setting that Ghostty doesn't have. OSC 508 support is on by default,
+and this turns it off:
+
+```
+semantic-tree = false
+```
+
+Programs still see `TERM=xterm-ghostty` and `TERM_PROGRAM=ghostty`, so they
+recognise what the terminal can do.
 
 ## Licence
 
-MIT, like Ghostty and GhostWin. See [LICENSE](LICENSE).
+MIT, the same as Ghostty and GhostWin. See [LICENSE](LICENSE).
