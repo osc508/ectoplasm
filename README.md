@@ -16,8 +16,8 @@ you're adding OSC 508 to.
 Ectoplasm is [Ghostty](https://github.com/ghostty-org/ghostty) with OSC 508
 added. Its Windows app comes from
 [GhostWin](https://github.com/shiweis/ghostwin), a Windows port of Ghostty. It
-isn't affiliated with or supported by either project, so please don't report its
-problems to them.
+isn't affiliated with or supported by either project, so please [report its
+problems here](https://github.com/osc508/ectoplasm/issues) and not to them.
 
 ## Status
 
@@ -37,11 +37,16 @@ Known problems:
 ## Building
 
 You need the version of [Zig](https://ziglang.org/download/) that
-[`build.zig.zon`](build.zig.zon) asks for, currently 0.17.1.
+[`build.zig.zon`](build.zig.zon) asks for, currently 0.17.1. Then get the source:
+
+```sh
+git clone https://github.com/osc508/ectoplasm
+cd ectoplasm
+```
 
 ### macOS
 
-Install Xcode, then run:
+Install Xcode, then run this in the `ectoplasm` folder:
 
 ```sh
 macos/ectoplasm.sh
@@ -53,7 +58,7 @@ The app is signed for use on your own Mac only.
 ### Linux
 
 Install [the packages Ghostty needs](https://ghostty.org/docs/install/build),
-then run:
+then run this in the `ectoplasm` folder:
 
 ```sh
 zig build -Doptimize=ReleaseFast
@@ -76,7 +81,7 @@ The app is `zig-out\bin\ectoplasm.exe`. Keep the `share` folder beside `bin`.
 The released versions of most programs don't support OSC 508, so you need one
 that does. Our fork of fzf is a good first one. It takes
 [Go](https://go.dev/dl/) to build, and our Go library has to be in the folder
-next to it:
+next to it. Run this outside the `ectoplasm` folder:
 
 ```sh
 git clone https://github.com/osc508/go
