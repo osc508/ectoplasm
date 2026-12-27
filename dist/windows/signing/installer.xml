@@ -18,7 +18,7 @@
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="ghostwin-x64-*-setup.exe">
+    <pe-file path="ectoplasm-x64-*-setup.exe">
       <authenticode-sign />
     </pe-file>
   </zip-file>

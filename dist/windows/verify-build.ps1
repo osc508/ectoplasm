@@ -9,20 +9,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $BuildDir = (Get-Item -LiteralPath $BuildDir).FullName
 $binaryDir = if ($Portable) { $BuildDir } else { Join-Path $BuildDir 'bin' }
-$binaries = @('ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe')
+$binaries = @('ectoplasm.exe', 'ectoplasm.com', 'conpty.dll', 'OpenConsole.exe')
 foreach ($name in $binaries) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaryDir $name) -PathType Leaf)) {
         throw "Incomplete Windows payload: missing $name"
     }
 }
-# ghostwin.com is what a shell runs for `ghostwin +action`. A shell waits
+# ectoplasm.com is what a shell runs for `ectoplasm +action`. A shell waits
 # only for a console-subsystem program: IMAGE_OPTIONAL_HEADER.Subsystem 3.
-$launcher = [System.IO.File]::ReadAllBytes((Join-Path $binaryDir 'ghostwin.com'))
+$launcher = [System.IO.File]::ReadAllBytes((Join-Path $binaryDir 'ectoplasm.com'))
 $header = if ($launcher.Length -ge 0x40 -and $launcher[0] -eq 0x4D -and $launcher[1] -eq 0x5A) {
     [BitConverter]::ToInt32($launcher, 0x3C)
 } else { -1 }
 if ($header -lt 0 -or $header + 94 -gt $launcher.Length -or [BitConverter]::ToUInt16($launcher, $header + 92) -ne 3) {
-    throw 'Invalid Windows payload: ghostwin.com is not a console-subsystem program'
+    throw 'Invalid Windows payload: ectoplasm.com is not a console-subsystem program'
 }
 $required = @(
     'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt',
@@ -63,7 +63,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $binaryDir $name) -Destination (Join-Path $versionDir $name)
     }
     $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = Join-Path $versionDir 'ghostwin.exe'
+    $start.FileName = Join-Path $versionDir 'ectoplasm.exe'
     $start.Arguments = '--version'
     $start.WorkingDirectory = $versionDir
     $start.UseShellExecute = $false
@@ -72,17 +72,17 @@ try {
     $start.RedirectStandardError = $true
     $child = New-Object System.Diagnostics.Process
     $child.StartInfo = $start
-    if (-not $child.Start()) { throw 'Could not start ghostwin --version.' }
+    if (-not $child.Start()) { throw 'Could not start ectoplasm --version.' }
     $stdout = $child.StandardOutput.ReadToEndAsync()
     $stderr = $child.StandardError.ReadToEndAsync()
     if (-not $child.WaitForExit(30000)) {
         $child.Kill()
         $child.WaitForExit()
-        throw 'ghostwin --version timed out.'
+        throw 'ectoplasm --version timed out.'
     }
-    if ($child.ExitCode -ne 0) { throw "ghostwin --version failed: $($stderr.Result)" }
-    $match = [regex]::Match($stdout.Result, '(?m)^GhostWin ([^\r\n]+)\r?$')
-    if (-not $match.Success) { throw 'ghostwin --version did not report a version.' }
+    if ($child.ExitCode -ne 0) { throw "ectoplasm --version failed: $($stderr.Result)" }
+    $match = [regex]::Match($stdout.Result, '(?m)^Ectoplasm ([^\r\n]+)\r?$')
+    if (-not $match.Success) { throw 'ectoplasm --version did not report a version.' }
     $version = $match.Groups[1].Value
     $semantic = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$')
     if (-not $semantic.Success) { throw "Invalid executable version: $version" }

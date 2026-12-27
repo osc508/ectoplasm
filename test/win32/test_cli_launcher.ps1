@@ -1,9 +1,9 @@
 param([string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'))
 
-# ghostwin.exe is a GUI-subsystem program, and a shell does not wait for one:
-# the prompt returns while a CLI action still runs. ghostwin.com is the
+# ectoplasm.exe is a GUI-subsystem program, and a shell does not wait for one:
+# the prompt returns while a CLI action still runs. ectoplasm.com is the
 # console-subsystem launcher beside it that a shell does wait for. Because
-# .COM comes before .EXE in PATHEXT, `ghostwin +action` runs the launcher.
+# .COM comes before .EXE in PATHEXT, `ectoplasm +action` runs the launcher.
 #
 # No GUI and no global input. The console checks run in a hidden console of
 # their own, with PowerShell as the shell, and read that console's text.
@@ -53,19 +53,19 @@ $passed = $false
 try {
     # A local directory: the checkout may be a WSL path.
     New-Item -ItemType Directory -Path $stage | Out-Null
-    $launcherSource = Join-Path $BuildDir 'bin\ghostwin.com'
-    Assert-True (Test-Path -LiteralPath $launcherSource -PathType Leaf) 'the build installs ghostwin.com beside ghostwin.exe'
-    foreach ($name in 'ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe') {
+    $launcherSource = Join-Path $BuildDir 'bin\ectoplasm.com'
+    Assert-True (Test-Path -LiteralPath $launcherSource -PathType Leaf) 'the build installs ectoplasm.com beside ectoplasm.exe'
+    foreach ($name in 'ectoplasm.exe', 'ectoplasm.com', 'conpty.dll', 'OpenConsole.exe') {
         Copy-Item -LiteralPath (Join-Path $BuildDir "bin\$name") -Destination $stage
     }
     New-Item -ItemType Directory -Path (Join-Path $stage 'share\terminfo') | Out-Null
     Copy-Item -LiteralPath (Join-Path $BuildDir 'share\terminfo\ghostty.terminfo') -Destination (Join-Path $stage 'share\terminfo')
-    $launcher = Join-Path $stage 'ghostwin.com'
+    $launcher = Join-Path $stage 'ectoplasm.com'
 
-    Assert-True ((Get-Subsystem $launcher) -eq 3) 'ghostwin.com is a console-subsystem program'
+    Assert-True ((Get-Subsystem $launcher) -eq 3) 'ectoplasm.com is a console-subsystem program'
 
     $version = Invoke-Captured $launcher '+version'
-    Assert-True ($version.ExitCode -eq 0 -and $version.Out -match '(?m)^GhostWin \d+\.\d+\.\d+') 'an action prints through a pipe and exits 0'
+    Assert-True ($version.ExitCode -eq 0 -and $version.Out -match '(?m)^Ectoplasm \d+\.\d+\.\d+') 'an action prints through a pipe and exits 0'
     $bogus = Invoke-Captured $launcher '+bogus'
     Assert-True ($bogus.ExitCode -eq 1) "an action's exit code comes back (got $($bogus.ExitCode))"
     Assert-True ($bogus.Err -match 'unknown CLI action') 'an unknown action explains itself through a pipe'
@@ -77,10 +77,10 @@ try {
     $helperSource = @'
 $env:PATH = '__STAGE__;' + $env:PATH
 $global:LASTEXITCODE = $null
-ghostwin +version
+ectoplasm +version
 [Console]::WriteLine('MARK-VERSION exit=' + $LASTEXITCODE)
 $global:LASTEXITCODE = $null
-ghostwin +bogus
+ectoplasm +bogus
 [Console]::WriteLine('MARK-BOGUS exit=' + $LASTEXITCODE)
 # A program the shell did not wait for prints during this time.
 Start-Sleep -Seconds 4
@@ -114,12 +114,12 @@ $lines = for ($y = 0; $y -lt $cells.GetLength(0); $y++) {
     }
     $text = "Console:`n" + ($lines -join "`n")
     # On a console the version is a hyperlink, so an escape sequence precedes it.
-    $versionLine = Find-Line 'GhostWin \d+\.\d+\.\d+'
+    $versionLine = Find-Line 'Ectoplasm \d+\.\d+\.\d+'
     $versionMark = Find-Line '^MARK-VERSION '
     $bogusLine = Find-Line 'unknown CLI action'
     $bogusMark = Find-Line '^MARK-BOGUS '
-    Assert-True ($versionLine -ge 0 -and $versionLine -lt $versionMark) 'the shell waits for `ghostwin +version`' $text
-    Assert-True ($lines[$versionMark] -ceq 'MARK-VERSION exit=0') 'the shell sees exit code 0 of `ghostwin +version`' $text
+    Assert-True ($versionLine -ge 0 -and $versionLine -lt $versionMark) 'the shell waits for `ectoplasm +version`' $text
+    Assert-True ($lines[$versionMark] -ceq 'MARK-VERSION exit=0') 'the shell sees exit code 0 of `ectoplasm +version`' $text
     Assert-True ($bogusLine -gt $versionMark -and $bogusLine -lt $bogusMark) 'an unknown action explains itself on the console' $text
     Assert-True ($lines[$bogusMark] -ceq 'MARK-BOGUS exit=1') 'the shell sees exit code 1 of an unknown action' $text
     $passed = $true

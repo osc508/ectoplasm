@@ -1,6 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$ExePath)
 
-# `ghostwin +list-themes` typed at a shell prompt must own the keyboard until
+# `ectoplasm +list-themes` typed at a shell prompt must own the keyboard until
 # it exits. The executable is a GUI-subsystem program, which a shell does not
 # wait for, so the theme browser and the prompt used to read the same input.
 # The console launcher beside the executable (same name, .com) is what the
@@ -71,7 +71,7 @@ New-Item -ItemType Directory -Path $taskDir | Out-Null
 # The theme browser writes the chosen theme below the configuration
 # directory; keep that, and any user themes, out of the real one.
 $env:XDG_CONFIG_HOME = Join-Path $taskDir 'config'
-$saved = Join-Path $env:XDG_CONFIG_HOME 'ghostty\auto\theme.ghostty'
+$saved = Join-Path $env:XDG_CONFIG_HOME 'ectoplasm\auto\theme.ghostty'
 $env:PATH = $stage + ';' + $env:PATH
 $proc = $null
 $script:window = [IntPtr]::Zero
@@ -82,7 +82,7 @@ function Wait-For($condition, $description, $seconds = 30) {
     while (-not (& $condition)) {
         if ($proc) {
             $proc.Refresh()
-            if ($proc.HasExited) { throw "GhostWin exited while waiting for $description" }
+            if ($proc.HasExited) { throw "Ectoplasm exited while waiting for $description" }
         }
         if ((Get-Date) -gt $deadline) { throw "Timed out: $description. Diagnostics: $taskDir" }
         Start-Sleep -Milliseconds 100

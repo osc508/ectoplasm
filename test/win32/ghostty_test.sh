@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ghostty Win32 Test Runner
-# Runs from WSL2, launches ghostwin.exe on Windows side, validates behavior
+# Runs from WSL2, launches ectoplasm.exe on Windows side, validates behavior
 #
 # Usage:
 #   ./ghostty_test.sh [test_name]    Run a specific test
@@ -94,8 +94,8 @@ echo "Copying exe to local path to avoid security prompts..."
 # Keep the matching console backend beside the test executable. A unique
 # directory avoids replacing a DLL or host still used by another test run.
 # The console launcher starts the executable that shares its name.
-if ! cp "$REPO_DIR/zig-out/bin/ghostwin.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
-    ! cp "$REPO_DIR/zig-out/bin/ghostwin.com" "$LOCAL_STAGE/ghostty-test.com" ||
+if ! cp "$REPO_DIR/zig-out/bin/ectoplasm.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
+    ! cp "$REPO_DIR/zig-out/bin/ectoplasm.com" "$LOCAL_STAGE/ghostty-test.com" ||
     ! cp "$REPO_DIR/zig-out/bin/conpty.dll" "$REPO_DIR/zig-out/bin/OpenConsole.exe" "$LOCAL_STAGE/"; then
     rm -rf "$LOCAL_STAGE"
     exit 1
@@ -483,7 +483,7 @@ test_config_file() {
 
     # Create a temporary config directory with a custom config
     local config_dir_wsl
-    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ghostty"
+    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ectoplasm"
     mkdir -p "$config_dir_wsl"
 
     # Write a config with a bright red background (very distinctive)
@@ -804,11 +804,14 @@ test_window_case() {
 
 test_auto_update_settings() {
     echo "▶ test_auto_update_settings"
+    # Ectoplasm has no releases to look for; see `has_updates` in product.zig.
+    echo "  - skipped: updates are off"
+    return 0
     local failures_before=$FAIL
     local mode test_root timestamp args output pid window_found
     for mode in unset off check download; do
         test_root="$(mktemp -d "$(wslpath "$WIN_TEMP")/ghostty-update-check.XXXXXX")"
-        timestamp="$test_root/ghostty/update_check_at"
+        timestamp="$test_root/ectoplasm/update_check_at"
         args="--config-default-files=false --command=cmd.exe --keybind=ctrl+shift+u=check_for_updates"
         if [ "$mode" != "unset" ]; then
             args+=" --auto-update=$mode"
@@ -841,7 +844,7 @@ test_auto_update_settings() {
         # before the network request, so it needs no GitHub connectivity.
         local recent checked="" refreshed=false attempt
         recent=$(($(date +%s) - 60))
-        mkdir -p "$test_root/ghostty"
+        mkdir -p "$test_root/ectoplasm"
         printf '%s\n' "$recent" > "$timestamp"
         ps -Action sendkeys -ProcessId "$pid" -Keys "^+u"
         for ((attempt = 0; attempt < 20; attempt++)); do
@@ -912,7 +915,7 @@ test_window_size_config() {
 
     # Create a config with custom window size
     local config_dir_wsl
-    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ghostty"
+    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ectoplasm"
     mkdir -p "$config_dir_wsl"
 
     cat > "$config_dir_wsl/config" << 'CFGEOF'
@@ -1026,7 +1029,7 @@ test_config_reload() {
 
     # Create a config with default background
     local config_dir_wsl
-    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ghostty"
+    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ectoplasm"
     mkdir -p "$config_dir_wsl"
 
     cat > "$config_dir_wsl/config" << 'CFGEOF'
@@ -1573,8 +1576,8 @@ test_window_title_actions() {
     echo "▶ test_window_title_actions"
     local test_root
     test_root="$(wslpath "$WIN_TEMP")/ghostty-title-actions"
-    mkdir -p "$test_root/ghostty"
-    cat > "$test_root/ghostty/config.ghostty" << 'CFGEOF'
+    mkdir -p "$test_root/ectoplasm"
+    cat > "$test_root/ectoplasm/config.ghostty" << 'CFGEOF'
 keybind = ctrl+shift+y=set_window_title:Automated Window Title
 keybind = ctrl+shift+u=prompt_window_title
 CFGEOF
@@ -1638,8 +1641,8 @@ test_move_tab_to_new_window() {
     echo "▶ test_move_tab_to_new_window"
     local test_root
     test_root="$(wslpath "$WIN_TEMP")/ghostty-move-tab"
-    mkdir -p "$test_root/ghostty"
-    cat > "$test_root/ghostty/config.ghostty" << 'CFGEOF'
+    mkdir -p "$test_root/ectoplasm"
+    cat > "$test_root/ectoplasm/config.ghostty" << 'CFGEOF'
 keybind = ctrl+shift+y=set_tab_title:MOVED_TAB
 keybind = ctrl+shift+m=move_tab_to_new_window
 CFGEOF
@@ -1699,8 +1702,8 @@ test_open_config_new_window() {
     echo "▶ test_open_config_new_window"
     local test_root
     test_root="$(wslpath "$WIN_TEMP")/ghostty-open-config-window"
-    mkdir -p "$test_root/ghostty"
-    cat > "$test_root/ghostty/config.ghostty" << 'CFGEOF'
+    mkdir -p "$test_root/ectoplasm"
+    cat > "$test_root/ectoplasm/config.ghostty" << 'CFGEOF'
 keybind = ctrl+shift+g=open_config:new_window
 CFGEOF
 
@@ -1756,7 +1759,7 @@ test_quick_terminal() {
 
     # Create a config with a quick terminal keybinding
     local config_dir_wsl
-    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ghostty"
+    config_dir_wsl="$(wslpath "$WIN_TEMP")/ghostty-test-config/ectoplasm"
     mkdir -p "$config_dir_wsl"
 
     cat > "$config_dir_wsl/config" << 'CFGEOF'

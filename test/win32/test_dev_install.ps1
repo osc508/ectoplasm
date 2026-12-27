@@ -53,10 +53,10 @@ $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostty-dev-install-' 
 $buildDir = Join-Path $testRoot 'build payload'
 $installRoot = Join-Path $testRoot 'installed builds'
 $desktopDir = Join-Path $testRoot 'Desktop'
-$shortcutPath = Join-Path $desktopDir 'GhostWin Dev.lnk'
+$shortcutPath = Join-Path $desktopDir 'Ectoplasm Dev.lnk'
 $formerShortcutPath = Join-Path $desktopDir 'Ghostty Dev.lnk'
-$exePath = Join-Path $buildDir 'bin\ghostwin.exe'
-$launcherPath = Join-Path $buildDir 'bin\ghostwin.com'
+$exePath = Join-Path $buildDir 'bin\ectoplasm.exe'
+$launcherPath = Join-Path $buildDir 'bin\ectoplasm.com'
 $dllPath = Join-Path $buildDir 'bin\conpty.dll'
 $hostPath = Join-Path $buildDir 'bin\OpenConsole.exe'
 $licensePath = Join-Path $buildDir 'share\licenses\conpty\LICENSE.txt'
@@ -89,7 +89,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $formerShortcutPath)) 'install removes the shortcut published under the former name'
     $firstTarget = Get-ShortcutTarget
     $firstBuild = Split-Path -Parent $firstTarget
-    Assert-True ((Split-Path -Leaf $firstTarget) -eq 'ghostwin.exe') 'shortcut targets the deployed executable'
+    Assert-True ((Split-Path -Leaf $firstTarget) -eq 'ectoplasm.exe') 'shortcut targets the deployed executable'
     Assert-True ((Split-Path -Parent $firstBuild) -eq (Join-Path $installRoot 'builds')) 'deployment uses a local versioned build directory'
     Assert-True (-not $firstTarget.StartsWith('\\')) 'shortcut target is a local Windows path'
     $shortcut = $shell.CreateShortcut($shortcutPath)
@@ -99,8 +99,8 @@ try {
         [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) | Out-Null
     }
     foreach ($relativePath in @(
-        'ghostwin.exe',
-        'ghostwin.com',
+        'ectoplasm.exe',
+        'ectoplasm.com',
         'conpty.dll',
         'OpenConsole.exe',
         'share\licenses\conpty\LICENSE.txt',
@@ -111,7 +111,7 @@ try {
         'share\ghostty\shell-integration\bash\ghostty.bash',
         'share\ghostty\shell-integration\zsh\.zshenv'
     )) {
-        $sourcePath = if ($relativePath -in @('ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe')) {
+        $sourcePath = if ($relativePath -in @('ectoplasm.exe', 'ectoplasm.com', 'conpty.dll', 'OpenConsole.exe')) {
             Join-Path $buildDir ('bin\' + $relativePath)
         } else { Join-Path $buildDir $relativePath }
         $deployedPath = Join-Path $firstBuild $relativePath

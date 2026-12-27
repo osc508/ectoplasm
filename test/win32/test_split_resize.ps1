@@ -144,7 +144,7 @@ function Wait-For($condition, [string]$description, $seconds = 30) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while (-not (& $condition)) {
         $proc.Refresh()
-        if ($proc.HasExited) { throw "GhostWin exited while waiting for $description" }
+        if ($proc.HasExited) { throw "Ectoplasm exited while waiting for $description" }
         if ((Get-Date) -gt $deadline) { throw "Timed out: $description. Diagnostics: $taskDir" }
         Start-Sleep -Milliseconds 100
     }

@@ -46,7 +46,7 @@ function Wait-For($condition, $description, $seconds = 30) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while (-not (& $condition)) {
         $proc.Refresh()
-        if ($proc.HasExited) { throw "GhostWin exited while waiting for $description" }
+        if ($proc.HasExited) { throw "Ectoplasm exited while waiting for $description" }
         if ((Get-Date) -gt $deadline) { throw "Timed out: $description. Diagnostics: $taskDir" }
         Start-Sleep -Milliseconds 20
     }
@@ -101,7 +101,7 @@ try {
     if ($proc) {
         $proc.Refresh()
         if (-not $proc.HasExited) {
-            # Only terminate the process tree created above, never other GhostWin instances.
+            # Only terminate the process tree created above, never other Ectoplasm instances.
             & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
         }
     }

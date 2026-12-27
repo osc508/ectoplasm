@@ -1,7 +1,7 @@
 {
     "version": "@VERSION@",
     "description": "A native Windows terminal, the unofficial community port of Ghostty.",
-    "homepage": "https://ghostwin.dev",
+    "homepage": "https://github.com/osc508/ectoplasm",
     "license": "MIT",
     "notes": "The configuration file is %LOCALAPPDATA%\\ghostty\\config.ghostty. Updating or uninstalling keeps it.",
     "architecture": {
@@ -10,23 +10,23 @@
             "hash": "@ZIP_SHA256@"
         }
     },
-    "extract_dir": "ghostwin",
+    "extract_dir": "ectoplasm",
     "post_install": "Set-Content \"$dir\\package-manager\" 'scoop' -Encoding ASCII",
-    "bin": "ghostwin.com",
+    "bin": "ectoplasm.com",
     "shortcuts": [
         [
-            "ghostwin.exe",
-            "GhostWin"
+            "ectoplasm.exe",
+            "Ectoplasm"
         ]
     ],
     "checkver": {
-        "github": "https://github.com/shiweis/ghostwin",
+        "github": "https://github.com/osc508/ectoplasm",
         "regex": "win-v([\\d.]+)"
     },
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/shiweis/ghostwin/releases/download/win-v$version/ghostwin-x64-$version.zip"
+                "url": "https://github.com/osc508/ectoplasm/releases/download/win-v$version/ectoplasm-x64-$version.zip"
             }
         },
         "hash": {

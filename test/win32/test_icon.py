@@ -62,7 +62,7 @@ class WindowsIcon(unittest.TestCase):
     def test_site_icon_is_the_small_drawing(self):
         self.assertEqual(
             (REPO / "site/assets/favicon.svg").read_bytes(),
-            (SOURCES / "ghostwin-small.svg").read_bytes(),
+            (SOURCES / "ectoplasm-small.svg").read_bytes(),
         )
 
     def test_readme_logo_is_the_committed_png(self):

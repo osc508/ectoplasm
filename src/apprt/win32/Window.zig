@@ -1746,7 +1746,7 @@ test "undo shows a closed window again with its tabs and expiry destroys it" {
     try testing.expectEqual(@as(usize, 0), first.tab_count);
 }
 
-test "the last window is kept only when GhostWin keeps running" {
+test "the last window is kept only when Ectoplasm keeps running" {
     const testing = std.testing;
     var t: UndoTest = undefined;
     try t.init();

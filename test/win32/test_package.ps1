@@ -22,7 +22,7 @@ $testRoot = Join-Path $env:TEMP ('ghostty-package-test-' + [guid]::NewGuid().ToS
 try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
     $files = @(
-        'bin\ghostwin.exe', 'bin\ghostwin.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
+        'bin\ectoplasm.exe', 'bin\ectoplasm.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
         'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt',
         'share\ghostty\shell-integration\powershell\ghostty-shell-integration.ps1',
         'share\ghostty\shell-integration\powershell\ghostty-ssh.ps1',
@@ -64,14 +64,14 @@ try {
     if (-not $rejected) { throw 'Mismatched executable version was not rejected.' }
 
     # A shell waits for the launcher only because it is a console program.
-    $launcher = Join-Path $testRoot 'bin\ghostwin.com'
+    $launcher = Join-Path $testRoot 'bin\ectoplasm.com'
     $saved = Join-Path $testRoot 'saved-file'
     Move-Item -LiteralPath $launcher -Destination $saved
     try {
         [System.IO.File]::WriteAllText($launcher, 'not a program')
         $rejected = $false
         try { & $verify -BuildDir $testRoot | Out-Null }
-        catch { $rejected = $_ -match 'ghostwin\.com is not a console-subsystem program' }
+        catch { $rejected = $_ -match 'ectoplasm\.com is not a console-subsystem program' }
         if (-not $rejected) { throw 'A launcher that is not a console program was not rejected.' }
     } finally { Move-Item -LiteralPath $saved -Destination $launcher -Force }
 
@@ -103,25 +103,25 @@ try {
     if ($packaged -cne $version) { throw "package.ps1 reported '$packaged', expected $version." }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zipPath = Join-Path $out 'ghostwin-x64-tip.zip'
+    $zipPath = Join-Path $out 'ectoplasm-x64-tip.zip'
     $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $entries = @($archive.Entries | ForEach-Object { $_.FullName })
-        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ghostwin/README.txt').Open())
+        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ectoplasm/README.txt').Open())
         try { $readme = $reader.ReadToEnd() } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     foreach ($entry in $entries) {
         # Some extractors treat a backslash as part of a file name.
-        if ($entry.Contains('\') -or -not $entry.StartsWith('ghostwin/')) { throw "Bad ZIP entry name: $entry" }
+        if ($entry.Contains('\') -or -not $entry.StartsWith('ectoplasm/')) { throw "Bad ZIP entry name: $entry" }
     }
-    foreach ($expected in 'ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'README.txt',
+    foreach ($expected in 'ectoplasm.exe', 'ectoplasm.com', 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'README.txt',
         'share/terminfo/ghostty.terminfo', 'share/licenses/conpty/LICENSE.txt',
         'share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1') {
-        if ($entries -cnotcontains "ghostwin/$expected") { throw "ZIP is missing $expected" }
+        if ($entries -cnotcontains "ectoplasm/$expected") { throw "ZIP is missing $expected" }
     }
-    if (-not ($entries | Where-Object { $_.StartsWith('ghostwin/share/ghostty/themes/') })) { throw 'ZIP has no themes.' }
-    $terminfo = @($entries | Where-Object { $_.StartsWith('ghostwin/share/terminfo/') })
-    if ($terminfo.Count -ne 1 -or $terminfo[0] -cne 'ghostwin/share/terminfo/ghostty.terminfo') {
+    if (-not ($entries | Where-Object { $_.StartsWith('ectoplasm/share/ghostty/themes/') })) { throw 'ZIP has no themes.' }
+    $terminfo = @($entries | Where-Object { $_.StartsWith('ectoplasm/share/terminfo/') })
+    if ($terminfo.Count -ne 1 -or $terminfo[0] -cne 'ectoplasm/share/terminfo/ghostty.terminfo') {
         throw 'ZIP has terminfo entries other than the source file.'
     }
     if (-not $readme.Contains($version)) { throw 'README.txt does not name the version.' }
@@ -133,7 +133,7 @@ try {
     # PowerShell 7 turns date strings into dates when it parses JSON.
     if ($raw -notmatch '"published_at":\s*"2026-01-02T03:04:05Z"') { throw 'update.json has the wrong published_at.' }
     $manifest = $raw | ConvertFrom-Json
-    $releases = 'https://github.com/shiweis/ghostwin/releases'
+    $releases = 'https://github.com/osc508/ectoplasm/releases'
     $fields = [ordered]@{
         schema = '1'; channel = $channel; version = $version; commit = $commit
         notes_url = "$releases/tag/$tag"
@@ -143,19 +143,19 @@ try {
             throw "update.json $key is '$($manifest.$key)', expected '$($fields[$key])'."
         }
     }
-    if ($manifest.assets.zip.url -cne "$releases/download/$tag/ghostwin-x64-tip.zip" -or
+    if ($manifest.assets.zip.url -cne "$releases/download/$tag/ectoplasm-x64-tip.zip" -or
         $manifest.assets.zip.sha256 -cne $zipHash -or
         $manifest.assets.zip.size -ne (Get-Item -LiteralPath $zipPath).Length) {
         throw 'update.json does not describe the ZIP.'
     }
-    $setupPath = Join-Path $out 'ghostwin-x64-tip-setup.exe'
+    $setupPath = Join-Path $out 'ectoplasm-x64-tip-setup.exe'
     $hasInstaller = Test-Path -LiteralPath $setupPath -PathType Leaf
     if ($RequireInstaller -and -not $hasInstaller) { throw 'No installer was packaged.' }
-    $expectedSums = "$zipHash  ghostwin-x64-tip.zip`n"
+    $expectedSums = "$zipHash  ectoplasm-x64-tip.zip`n"
     if ($hasInstaller) {
         $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $expectedSums += "$setupHash  ghostwin-x64-tip-setup.exe`n"
-        if ($manifest.assets.installer.url -cne "$releases/download/$tag/ghostwin-x64-tip-setup.exe" -or
+        $expectedSums += "$setupHash  ectoplasm-x64-tip-setup.exe`n"
+        if ($manifest.assets.installer.url -cne "$releases/download/$tag/ectoplasm-x64-tip-setup.exe" -or
             $manifest.assets.installer.sha256 -cne $setupHash -or
             $manifest.assets.installer.size -ne (Get-Item -LiteralPath $setupPath).Length) {
             throw 'update.json does not describe the installer.'
@@ -173,11 +173,11 @@ try {
     $stagedOut = Join-Path $testRoot 'staged-out'
     & $package -BuildDir $BuildDir -OutDir $stagedOut -WorkDir $work -Stage stage -Commit $commit | Out-Null
     # Stand in for signing: `pack` must take the staged files as it finds them.
-    [System.IO.File]::AppendAllText((Join-Path $work 'ghostwin\README.txt'), "`nchanged after staging`n")
+    [System.IO.File]::AppendAllText((Join-Path $work 'ectoplasm\README.txt'), "`nchanged after staging`n")
     foreach ($step in 'pack', 'manifest') {
         & $package -OutDir $stagedOut -WorkDir $work -Stage $step -Commit $commit | Out-Null
     }
-    $stagedZip = Join-Path $stagedOut "ghostwin-x64-$version.zip"
+    $stagedZip = Join-Path $stagedOut "ectoplasm-x64-$version.zip"
     $stagedRaw = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json'))
     $stagedManifest = $stagedRaw | ConvertFrom-Json
     if ($stagedManifest.assets.zip.sha256 -cne (Get-FileHash -LiteralPath $stagedZip -Algorithm SHA256).Hash.ToLowerInvariant()) {
@@ -188,13 +188,13 @@ try {
     }
     $archive = [System.IO.Compression.ZipFile]::OpenRead($stagedZip)
     try {
-        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ghostwin/README.txt').Open())
+        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ectoplasm/README.txt').Open())
         try { $stagedReadme = $reader.ReadToEnd() } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     if (-not $stagedReadme.Contains('changed after staging')) { throw 'pack did not use the staged files as they were.' }
 
     # An installer left by an earlier run must not be listed as this one's.
-    $stale = Join-Path $stagedOut "ghostwin-x64-$version-setup.exe"
+    $stale = Join-Path $stagedOut "ectoplasm-x64-$version-setup.exe"
     [System.IO.File]::WriteAllText($stale, 'stale')
     & $package -OutDir $stagedOut -WorkDir $work -Stage pack -Commit $commit | Out-Null
     if ((Test-Path -LiteralPath $stale) -and (Get-Item -LiteralPath $stale).Length -lt 1MB) { throw 'pack kept a stale installer.' }
@@ -202,16 +202,16 @@ try {
     & $package -OutDir $stagedOut -WorkDir $work -Stage manifest -Commit $commit -Tag 'win-v9.9.9' | Out-Null
     $tagged = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json')) | ConvertFrom-Json
     if ($tagged.notes_url -cne "$releases/tag/win-v9.9.9" -or
-        $tagged.assets.zip.url -cne "$releases/download/win-v9.9.9/ghostwin-x64-$version.zip") {
+        $tagged.assets.zip.url -cne "$releases/download/win-v9.9.9/ectoplasm-x64-$version.zip") {
         throw 'update.json does not use the given tag.'
     }
     # The fork has its own version numbers, so the build names its upstream base.
     # The executable is a GUI program, so PowerShell waits for it only when its output is piped.
-    $about = & (Join-Path $work 'ghostwin\ghostwin.exe') --version | Out-String
-    if ($LASTEXITCODE -ne 0 -or -not $about.Trim()) { throw "The packaged ghostwin --version failed (exit $LASTEXITCODE)." }
-    if ($about -notmatch '(?m)^  - upstream: \d+\.\d+\.\d+') { throw 'ghostwin --version does not name the upstream version.' }
+    $about = & (Join-Path $work 'ectoplasm\ectoplasm.exe') --version | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $about.Trim()) { throw "The packaged ectoplasm --version failed (exit $LASTEXITCODE)." }
+    if ($about -notmatch '(?m)^  - upstream: \d+\.\d+\.\d+') { throw 'ectoplasm --version does not name the upstream version.' }
     # The application reports its own name, not upstream's.
-    if ($about -notmatch '(?m)^GhostWin \S') { throw 'ghostwin --version does not report the product name.' }
+    if ($about -notmatch '(?m)^Ectoplasm \S') { throw 'ectoplasm --version does not report the product name.' }
 
     $rejected = $false
     try { & $package -BuildDir $BuildDir -OutDir $stagedOut -Stage pack -Commit $commit | Out-Null }

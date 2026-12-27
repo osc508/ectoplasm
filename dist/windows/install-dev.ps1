@@ -20,7 +20,7 @@ if ($InstallRoot.StartsWith('\\')) {
 }
 
 $requiredFiles = @(
-    'bin\ghostwin.exe', 'bin\ghostwin.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
+    'bin\ectoplasm.exe', 'bin\ectoplasm.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
     'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt'
 )
 $resourceDirs = @('share\ghostty\themes', 'share\ghostty\shell-integration')
@@ -96,7 +96,7 @@ try {
 
 # Publish the link last so a failed copy leaves the previous launch intact.
 New-Item -ItemType Directory -Path $DesktopDir -Force | Out-Null
-$shortcutPath = Join-Path $DesktopDir 'GhostWin Dev.lnk'
+$shortcutPath = Join-Path $DesktopDir 'Ectoplasm Dev.lnk'
 # The shortcut published before the application was renamed. It points at a
 # build that this script will remove.
 $formerShortcutPath = Join-Path $DesktopDir 'Ghostty Dev.lnk'
@@ -104,10 +104,10 @@ $temporaryLink = Join-Path $DesktopDir ('.ghostty-dev-' + [guid]::NewGuid().ToSt
 try {
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($temporaryLink)
-    $shortcut.TargetPath = Join-Path $buildPath 'ghostwin.exe'
+    $shortcut.TargetPath = Join-Path $buildPath 'ectoplasm.exe'
     $shortcut.WorkingDirectory = [Environment]::GetFolderPath('UserProfile')
     $shortcut.IconLocation = $shortcut.TargetPath + ',0'
-    $shortcut.Description = 'Latest successful local GhostWin development build'
+    $shortcut.Description = 'Latest successful local Ectoplasm development build'
     $shortcut.Save()
     Move-Item -LiteralPath $temporaryLink -Destination $shortcutPath -Force
     if (Test-Path -LiteralPath $formerShortcutPath) {
@@ -139,7 +139,7 @@ try {
         $programs = @(
             Get-ChildItem -LiteralPath $build.FullName -File -Force |
                 Where-Object { $_.Extension -in '.exe', '.com', '.dll' } |
-                Sort-Object { $_.Name -notin 'ghostwin.exe', 'ghostty.exe' }, Name
+                Sort-Object { $_.Name -notin 'ectoplasm.exe', 'ghostty.exe' }, Name
         )
         $lastWrite = $build.LastWriteTimeUtc
         $inUse = $false
@@ -182,4 +182,4 @@ if ($removedBuilds -gt 0) {
 if ($buildsInUse -gt 0) {
     Write-Output "Kept $buildsInUse older development build(s) that are still in use."
 }
-Write-Output 'Open GhostWin Dev to use this build. Existing terminals keep running.'
+Write-Output 'Open Ectoplasm Dev to use this build. Existing terminals keep running.'

@@ -4,13 +4,13 @@ param([string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'))
 # executable, editor, and config fixture for every invocation.
 $ErrorActionPreference = 'Stop'
 $build = (Get-Item -LiteralPath $BuildDir).FullName
-$bin = if (Test-Path -LiteralPath (Join-Path $build 'ghostwin.exe')) { $build } else { Join-Path $build 'bin' }
+$bin = if (Test-Path -LiteralPath (Join-Path $build 'ectoplasm.exe')) { $build } else { Join-Path $build 'bin' }
 $root = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) ('ghostty-edit-config-' + [guid]::NewGuid().ToString('N'))
 $stage = Join-Path $root 'Portable Ghostty'
 $editorDir = Join-Path $root 'Fake Editor [tools] & 100%'
 $xdg = Join-Path $root ('Config [one] & 100% # ' + [char]0x96ea)
-$config = Join-Path $xdg 'ghostty\config.ghostty'
-$exe = Join-Path $stage 'ghostwin.exe'
+$config = Join-Path $xdg 'ectoplasm\config.ghostty'
+$exe = Join-Path $stage 'ectoplasm.exe'
 $editor = Join-Path $editorDir 'Editor Probe.exe'
 $record = Join-Path $root 'editor-arguments.txt'
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -65,7 +65,7 @@ function Check-EditorArgs($result, [int]$exitCode, [string[]]$expected) {
 
 try {
     foreach ($dir in @($stage, $editorDir, (Split-Path -Parent $config))) { [void][IO.Directory]::CreateDirectory($dir) }
-    foreach ($name in @('ghostwin.exe','conpty.dll','OpenConsole.exe')) {
+    foreach ($name in @('ectoplasm.exe','conpty.dll','OpenConsole.exe')) {
         Copy-Item -LiteralPath (Join-Path $bin $name) -Destination $stage
     }
     foreach ($name in @('ghostty\themes','ghostty\shell-integration','terminfo\ghostty.terminfo')) {

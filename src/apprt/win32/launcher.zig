@@ -161,10 +161,10 @@ fn ignoreInterrupt(event: u32) callconv(.winapi) i32 {
 fn fail(comptime message: []const u8, code: u32) noreturn {
     var buf: [128]u8 = undefined;
     const text = if (code == 0)
-        "ghostwin: the launcher " ++ message ++ "\r\n"
+        "ectoplasm: the launcher " ++ message ++ "\r\n"
     else
-        std.fmt.bufPrint(&buf, "ghostwin: the launcher " ++ message ++ " (Windows error {d})\r\n", .{code}) catch
-            "ghostwin: the launcher " ++ message ++ "\r\n";
+        std.fmt.bufPrint(&buf, "ectoplasm: the launcher " ++ message ++ " (Windows error {d})\r\n", .{code}) catch
+            "ectoplasm: the launcher " ++ message ++ "\r\n";
     // STD_ERROR_HANDLE
     if (kernel32.GetStdHandle(-12)) |stderr|
         _ = kernel32.WriteFile(stderr, text.ptr, @intCast(text.len), null, null);
@@ -230,28 +230,28 @@ test "runsAction follows the executable's own detection" {
     try testing.expect(!try testRunsAction("--working-directory=C:\\+x"));
     try testing.expect(!try testRunsAction("--title=a+b"));
     // What follows -e is the command to run in the new window.
-    try testing.expect(!try testRunsAction("-e ghostwin +list-themes"));
+    try testing.expect(!try testRunsAction("-e ectoplasm +list-themes"));
 }
 
 test "commandTail skips the program name" {
     const testing = std.testing;
-    try testing.expectEqualSlices(u16, L(" +list-themes --plain"), commandTail(L("ghostwin +list-themes --plain")));
-    try testing.expectEqualSlices(u16, L(" +version"), commandTail(L("\"C:\\Program Files\\GhostWin\\ghostwin.com\" +version")));
-    try testing.expectEqualSlices(u16, L("\t--title=\"a b\""), commandTail(L("ghostwin\t--title=\"a b\"")));
-    try testing.expectEqualSlices(u16, L(""), commandTail(L("ghostwin")));
-    try testing.expectEqualSlices(u16, L(""), commandTail(L("\"C:\\a b\\ghostwin.com\"")));
+    try testing.expectEqualSlices(u16, L(" +list-themes --plain"), commandTail(L("ectoplasm +list-themes --plain")));
+    try testing.expectEqualSlices(u16, L(" +version"), commandTail(L("\"C:\\Program Files\\Ectoplasm\\ectoplasm.com\" +version")));
+    try testing.expectEqualSlices(u16, L("\t--title=\"a b\""), commandTail(L("ectoplasm\t--title=\"a b\"")));
+    try testing.expectEqualSlices(u16, L(""), commandTail(L("ectoplasm")));
+    try testing.expectEqualSlices(u16, L(""), commandTail(L("\"C:\\a b\\ectoplasm.com\"")));
     // A quote that never closes takes the rest of the line.
-    try testing.expectEqualSlices(u16, L(""), commandTail(L("\"C:\\a b\\ghostwin.com +version")));
+    try testing.expectEqualSlices(u16, L(""), commandTail(L("\"C:\\a b\\ectoplasm.com +version")));
     try testing.expectEqualSlices(u16, L(""), commandTail(L("")));
 }
 
 test "siblingExe replaces the extension" {
     const testing = std.testing;
     var buf: [64]u16 = undefined;
-    try testing.expectEqualSlices(u16, L("C:\\Apps\\ghostwin.exe"), siblingExe(&buf, L("C:\\Apps\\ghostwin.com")).?);
+    try testing.expectEqualSlices(u16, L("C:\\Apps\\ectoplasm.exe"), siblingExe(&buf, L("C:\\Apps\\ectoplasm.com")).?);
     try testing.expectEqualSlices(u16, L("C:\\a.b\\ghostty-test.exe"), siblingExe(&buf, L("C:\\a.b\\ghostty-test.COM")).?);
     // The dot of a directory name is not an extension.
-    try testing.expect(siblingExe(&buf, L("C:\\a.b\\ghostwin")) == null);
+    try testing.expect(siblingExe(&buf, L("C:\\a.b\\ectoplasm")) == null);
     var small: [8]u16 = undefined;
-    try testing.expect(siblingExe(&small, L("C:\\Apps\\ghostwin.com")) == null);
+    try testing.expect(siblingExe(&small, L("C:\\Apps\\ectoplasm.com")) == null);
 }

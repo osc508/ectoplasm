@@ -130,7 +130,7 @@ pub fn claimCheck(alloc: Allocator, force: bool) bool {
 }
 
 fn checkFile(alloc: Allocator, local_app_data: []const u8) ![]const u8 {
-    return std.fs.path.join(alloc, &.{ local_app_data, "ghostty", "update_check_at" });
+    return std.fs.path.join(alloc, &.{ local_app_data, "ectoplasm", "update_check_at" });
 }
 
 fn claimCheckAt(alloc: Allocator, path: []const u8, now: i64, force: bool) bool {
@@ -272,7 +272,7 @@ const Job = struct {
             .endpoint = .of(channel),
             .built_at = timestamp(@intCast(@max(0, stat.mtime.toSeconds()))),
             .exe_dir = std.fs.path.dirname(exe) orelse return error.NoDirectory,
-            .download_dir = try std.fs.path.join(alloc, &.{ local, "ghostty", "updates" }),
+            .download_dir = try std.fs.path.join(alloc, &.{ local, "ectoplasm", "updates" }),
             .check_file = try checkFile(alloc, local),
         };
     }
@@ -724,7 +724,7 @@ test "update manifest accepts what the package script writes and nothing unsafe"
         \\  "version": "1.4.2-tip.6+8ad58fd83",
         \\  "commit": "8ad58fd832a3491d751ed9f97339e4817047a48a",
         \\  "published_at": "2026-12-17T06:52:06Z",
-        \\  "notes_url": "https://github.com/shiweis/ghostwin/releases/tag/tip",
+        \\  "notes_url": "https://github.com/osc508/ectoplasm/releases/tag/tip",
         \\  "assets": {
         \\    "zip": { "url": "https://example.com/a.zip", "sha256": "94", "size": 1 },
         \\    "installer": { "url": "https://example.com/a.exe", "sha256": "c9", "size": 18680406 }
@@ -754,7 +754,7 @@ test "update check timestamp throttles automatic checks and manual checks refres
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
     defer alloc.free(root);
-    const path = try std.fs.path.join(alloc, &.{ root, "ghostty", "update_check_at" });
+    const path = try std.fs.path.join(alloc, &.{ root, "ectoplasm", "update_check_at" });
     defer alloc.free(path);
 
     const now: i64 = 1_800_000_000;
@@ -830,7 +830,7 @@ const Harness = struct {
         try self.tmp.dir.createDirPath(io, "app");
         self.key = try std.unicode.utf8ToUtf16LeAllocZ(alloc, try std.fmt.allocPrint(
             alloc,
-            "Software\\GhostWinUpdaterTest-{d}-{x}",
+            "Software\\EctoplasmUpdaterTest-{d}-{x}",
             .{ windows.GetCurrentProcessId(), @intFromPtr(self) },
         ));
         errdefer _ = RegDeleteTreeW(w32.HKEY_CURRENT_USER, self.key.ptr);
@@ -942,7 +942,7 @@ const Harness = struct {
             .uninstall_key = self.key,
             .mutex_name = try std.unicode.utf8ToUtf16LeAllocZ(
                 alloc,
-                try std.fmt.allocPrint(alloc, "Local\\GhostWinUpdateTest-{d}-{x}", .{ windows.GetCurrentProcessId(), @intFromPtr(self) }),
+                try std.fmt.allocPrint(alloc, "Local\\EctoplasmUpdateTest-{d}-{x}", .{ windows.GetCurrentProcessId(), @intFromPtr(self) }),
             ),
         };
     }

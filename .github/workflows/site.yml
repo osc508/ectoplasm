@@ -18,30 +18,8 @@
 # change to the site does not run the Windows build or publish a tip build.
 name: Site
 
+# GhostWin's site. Ectoplasm has none of its own yet.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "CHANGELOG.md"
-      - "images/windows/screenshot.png"
-      - "images/windows/icon.png"
-      - "dist/windows/icon/ghostwin.svg"
-      - "dist/windows/ghostty.ico"
-      - ".github/workflows/site.yml"
-  pull_request:
-    # closed: remove the pull request's Preview.
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - "site/**"
-      - "CHANGELOG.md"
-      - "images/windows/screenshot.png"
-      - "images/windows/icon.png"
-      - "dist/windows/icon/ghostwin.svg"
-      - "dist/windows/ghostty.ico"
-      - ".github/workflows/site.yml"
-  release:
-    types: [published]
   workflow_dispatch: {}
 
 permissions:

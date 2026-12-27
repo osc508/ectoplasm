@@ -1,20 +1,20 @@
-GhostWin — @VERSION@
+Ectoplasm — @VERSION@
 An unofficial Windows port of Ghostty. Not affiliated with the Ghostty project.
-https://github.com/shiweis/ghostwin
+https://github.com/osc508/ectoplasm
 
 QUICK START
-  1. Run ghostwin.exe
+  1. Run ectoplasm.exe
   2. Config file: %LOCALAPPDATA%\ghostty\config.ghostty
      (the legacy filename "config" is also supported)
-  Keep ghostwin.com, conpty.dll and OpenConsole.exe beside ghostwin.exe.
+  Keep ectoplasm.com, conpty.dll and OpenConsole.exe beside ectoplasm.exe.
 
 COMMAND LINE
   In PowerShell or cmd, type the command without ".exe":
-    ghostwin +list-themes
-    ghostwin +version
-  That runs ghostwin.com, a console program that starts ghostwin.exe and
+    ectoplasm +list-themes
+    ectoplasm +version
+  That runs ectoplasm.com, a console program that starts ectoplasm.exe and
   makes the shell wait for the command. A shell does not wait for
-  ghostwin.exe itself.
+  ectoplasm.exe itself.
 
 KEYBOARD SHORTCUTS
   Ctrl+Shift+T        New tab
@@ -35,7 +35,7 @@ SHELL INTEGRATION (PowerShell)
   Windows PowerShell 5.1 (powershell.exe) and PowerShell 7 (pwsh.exe)
   load the bundled integration automatically when enabled.
   No PowerShell profile edit is required. Keep the share/ folder beside
-  ghostwin.exe wherever you extract this portable package.
+  ectoplasm.exe wherever you extract this portable package.
   The script is share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1.
   To disable integration, set shell-integration = none in your config.
 

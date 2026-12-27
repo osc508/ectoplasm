@@ -1896,7 +1896,7 @@ pub fn performAction(
 
         .check_for_updates => {
             self.startUpdate(.manual);
-            return true;
+            return product.has_updates;
         },
 
         .toggle_command_palette => {
@@ -2257,6 +2257,7 @@ const UpdateClick = union(enum) {
 
 /// Look for an update, or install the one that the user clicked.
 fn startUpdate(self: *App, trigger: Updater.Trigger) void {
+    if (comptime !product.has_updates) return;
     const mode = self.config.@"auto-update" orelse .check;
     if (trigger == .automatic and mode == .off) {
         log.debug("skipping update check (auto-update=off)", .{});

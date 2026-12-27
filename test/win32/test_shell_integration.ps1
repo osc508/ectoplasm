@@ -161,7 +161,7 @@ $originalResources = $env:GHOSTTY_RESOURCES_DIR
 try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $source = Join-Path $scratch 'Arguments.cs'
-    $probe = Join-Path $scratch 'ghostwin.exe'
+    $probe = Join-Path $scratch 'ectoplasm.exe'
     $reference = Join-Path $scratch 'ssh-reference.exe'
     [IO.File]::WriteAllText($source, @'
 using System;
@@ -188,7 +188,7 @@ class Arguments {
     $env:GHOSTTY_BIN_DIR = $scratch
     # The application exports its own executable name; the wrapper must not
     # assume upstream's.
-    $env:GHOSTTY_BIN_NAME = 'ghostwin'
+    $env:GHOSTTY_BIN_NAME = 'ectoplasm'
     $env:GHOSTTY_TEST_SSH_RECORD = Join-Path $scratch 'argv'
     $nativeArgs = @('-o', 'UserKnownHostsFile=C:\known hosts', 'test-host',
         'echo "remote command"', 'path with spaces\', 'a\"b', '|&$', [string][char]0x6d4b, '')

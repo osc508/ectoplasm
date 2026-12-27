@@ -1,24 +1,24 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
-PackageIdentifier: shiweis.GhostWin
+PackageIdentifier: osc508.Ectoplasm
 PackageVersion: @VERSION@
 PackageLocale: en-US
-Publisher: GhostWin
+Publisher: Ectoplasm
 PublisherUrl: https://github.com/shiweis
-PublisherSupportUrl: https://github.com/shiweis/ghostwin/issues
-PrivacyUrl: https://ghostwin.dev/privacy/
-PackageName: GhostWin
-PackageUrl: https://ghostwin.dev
+PublisherSupportUrl: https://github.com/osc508/ectoplasm/issues
+PrivacyUrl: https://github.com/osc508/ectoplasm/privacy/
+PackageName: Ectoplasm
+PackageUrl: https://github.com/osc508/ectoplasm
 License: MIT
-LicenseUrl: https://github.com/shiweis/ghostwin/blob/main/LICENSE
+LicenseUrl: https://github.com/osc508/ectoplasm/blob/main/LICENSE
 ShortDescription: A native Windows terminal, the unofficial community port of Ghostty.
 Description: |-
-  GhostWin is an independent community fork that runs the Ghostty terminal
+  Ectoplasm is an independent community fork that runs the Ghostty terminal
   emulator as a native Windows application. It is not an official Ghostty
   release. It has tabs, split panes, a drop-down quick terminal and hundreds of
   color themes, and runs PowerShell, cmd.exe and WSL shells. It needs a graphics
   driver that supports OpenGL 4.3 or later.
-Moniker: ghostwin
+Moniker: ectoplasm
 Tags:
 - console
 - ghostty
@@ -31,6 +31,6 @@ Tags:
 ReleaseNotesUrl: @NOTES_URL@
 Documentations:
 - DocumentLabel: Configuration
-  DocumentUrl: https://ghostwin.dev/configuration/
+  DocumentUrl: https://github.com/osc508/ectoplasm/configuration/
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

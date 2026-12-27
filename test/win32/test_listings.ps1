@@ -5,7 +5,7 @@
 #
 # With -PackageDir, installs and removes the packaged files through winget and
 # Scoop. Only for a disposable machine: both change the user's PATH, and winget
-# registers the real GhostWin. It needs administrator rights for winget's
+# registers the real Ectoplasm. It needs administrator rights for winget's
 # LocalManifestFiles setting, and downloads Scoop.
 param(
     # The output directory of dist/windows/package.ps1.
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\..')).FullName
 $build = Join-Path $repo 'dist\windows\packaging\build-manifests.ps1'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-$root = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostwin-listings-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ('ectoplasm-listings-' + [guid]::NewGuid().ToString('N'))
 # Windows PowerShell does not resolve winget's alias in every session.
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if ($PackageDir -and -not $winget) { throw 'winget is not installed.' }
@@ -39,7 +39,7 @@ function Invoke-Tool([string]$File, [string[]]$Arguments, [string]$Failure) {
 function Test-Manifests([string]$UpdateJson, [string]$OutDir) {
     & $build -UpdateJson $UpdateJson -OutDir $OutDir
     $names = (Get-ChildItem -LiteralPath (Join-Path $OutDir 'winget') | Sort-Object Name | ForEach-Object Name) -join ' '
-    Assert-True ($names -eq 'shiweis.GhostWin.installer.yaml shiweis.GhostWin.locale.en-US.yaml shiweis.GhostWin.yaml') "winget files: $names"
+    Assert-True ($names -eq 'osc508.Ectoplasm.installer.yaml osc508.Ectoplasm.locale.en-US.yaml osc508.Ectoplasm.yaml') "winget files: $names"
     if ($winget) {
         Invoke-Tool $winget.Source @('validate', '--manifest', (Join-Path $OutDir 'winget'), '--disable-interactivity') 'winget rejects the manifests' | Out-Null
     }
@@ -49,7 +49,7 @@ function Test-Generator {
     $hash = 'ab' * 32
     $release = @{
         schema = 1; channel = 'stable'; version = '9.8.7'; published_at = '2026-12-31T23:30:00Z'
-        notes_url = 'https://github.com/shiweis/ghostwin/releases/tag/win-v9.8.7'
+        notes_url = 'https://github.com/osc508/ectoplasm/releases/tag/win-v9.8.7'
         assets = @{
             zip = @{ url = 'https://example.com/a.zip'; sha256 = $hash; size = 1 }
             installer = @{ url = 'https://example.com/a-setup.exe'; sha256 = $hash; size = 1 }
@@ -59,22 +59,22 @@ function Test-Generator {
     [System.IO.File]::WriteAllText($json, ($release | ConvertTo-Json -Depth 5), $utf8)
     Test-Manifests $json (Join-Path $root 'made')
 
-    $installer = [System.IO.File]::ReadAllText((Join-Path $root 'made\winget\shiweis.GhostWin.installer.yaml'))
+    $installer = [System.IO.File]::ReadAllText((Join-Path $root 'made\winget\osc508.Ectoplasm.installer.yaml'))
     foreach ($line in 'PackageVersion: 9.8.7', 'ReleaseDate: 2026-12-31', 'InstallerUrl: https://example.com/a-setup.exe', "InstallerSha256: $($hash.ToUpper())") {
         Assert-True ($installer.Contains($line)) "The installer manifest has no '$line'"
     }
     # winget matches an installed copy by the ID that Setup registers.
-    $setup = [System.IO.File]::ReadAllText((Join-Path $repo 'dist\windows\installer\ghostwin.iss'))
+    $setup = [System.IO.File]::ReadAllText((Join-Path $repo 'dist\windows\installer\ectoplasm.iss'))
     Assert-True ($setup -match '#define AppGuid "([0-9A-F-]+)"') 'The installer script has no AppGuid'
     Assert-True ($installer.Contains("ProductCode: '{$($Matches[1])}_is1'")) 'The ProductCode is not the one of the installer'
 
-    $scoop = [System.IO.File]::ReadAllText((Join-Path $root 'made\scoop\ghostwin.json')) | ConvertFrom-Json
+    $scoop = [System.IO.File]::ReadAllText((Join-Path $root 'made\scoop\ectoplasm.json')) | ConvertFrom-Json
     Assert-True ($scoop.version -ceq '9.8.7' -and $scoop.architecture.'64bit'.hash -ceq $hash) 'The Scoop manifest has other values'
     Assert-True ($scoop.architecture.'64bit'.url -ceq 'https://example.com/a.zip') 'The Scoop manifest has another address'
     # Scoop makes its shim a GUI program when the target is one, and a shell
     # does not wait for that. The launcher keeps the shim a console program.
-    Assert-True ($scoop.bin -ceq 'ghostwin.com') 'The ghostwin command of Scoop is not the console launcher'
-    Assert-True ($scoop.shortcuts[0][0] -ceq 'ghostwin.exe') 'The Start menu entry of Scoop is not the application'
+    Assert-True ($scoop.bin -ceq 'ectoplasm.com') 'The ectoplasm command of Scoop is not the console launcher'
+    Assert-True ($scoop.shortcuts[0][0] -ceq 'ectoplasm.exe') 'The Start menu entry of Scoop is not the application'
 
     foreach ($change in @{ channel = 'tip' }, @{ schema = 2 }, @{ assets = @{ zip = $release.assets.zip } }) {
         $other = $release.Clone()
@@ -88,8 +88,8 @@ function Test-Generator {
 }
 
 function Test-Winget([string]$Manifests, [string]$Version) {
-    $app = Join-Path $env:LOCALAPPDATA 'Programs\GhostWin'
-    Assert-True (-not (Test-Path $app)) 'GhostWin is already installed here.'
+    $app = Join-Path $env:LOCALAPPDATA 'Programs\Ectoplasm'
+    Assert-True (-not (Test-Path $app)) 'Ectoplasm is already installed here.'
     Invoke-Tool $winget.Source @('settings', '--enable', 'LocalManifestFiles') 'Could not allow local manifests' | Out-Null
     # winget trusts installers of its own repository. For a local manifest,
     # Windows asks before it starts an unsigned file from the internet, and
@@ -97,8 +97,8 @@ function Test-Winget([string]$Manifests, [string]$Version) {
     $env:SEE_MASK_NOZONECHECKS = '1'
     $common = '--disable-interactivity', '--accept-source-agreements'
     Invoke-Tool $winget.Source (@('install', '--manifest', $Manifests, '--silent', '--accept-package-agreements') + $common) 'winget install failed' | Out-Null
-    $about = Invoke-Tool (Join-Path $app 'ghostwin.exe') @('--version') 'GhostWin does not start'
-    Assert-True ($about.StartsWith("GhostWin $Version")) 'winget installed another version'
+    $about = Invoke-Tool (Join-Path $app 'ectoplasm.exe') @('--version') 'Ectoplasm does not start'
+    Assert-True ($about.StartsWith("Ectoplasm $Version")) 'winget installed another version'
     # This finds the copy by the ProductCode, as an upgrade does.
     Invoke-Tool $winget.Source (@('uninstall', '--manifest', $Manifests, '--silent') + $common) 'winget uninstall failed' | Out-Null
     for ($i = 0; (Test-Path $app) -and $i -lt 100; $i++) { Start-Sleep -Milliseconds 200 }
@@ -116,16 +116,16 @@ function Test-Scoop([string]$Manifest, [string]$Version) {
     $engine = (Get-Process -Id $PID).Path
     $run = '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $scoop
     Invoke-Tool $engine ($run + 'install', $Manifest, '--no-update-scoop') 'scoop install failed' | Out-Null
-    $app = Join-Path $env:SCOOP 'apps\ghostwin\current'
-    $about = Invoke-Tool (Join-Path $app 'ghostwin.exe') @('--version') 'GhostWin does not start'
-    Assert-True ($about.StartsWith("GhostWin $Version")) 'Scoop installed another version'
-    Assert-True (Test-Path (Join-Path $env:SCOOP 'shims\ghostwin.exe')) 'There is no ghostwin command'
+    $app = Join-Path $env:SCOOP 'apps\ectoplasm\current'
+    $about = Invoke-Tool (Join-Path $app 'ectoplasm.exe') @('--version') 'Ectoplasm does not start'
+    Assert-True ($about.StartsWith("Ectoplasm $Version")) 'Scoop installed another version'
+    Assert-True (Test-Path (Join-Path $env:SCOOP 'shims\ectoplasm.exe')) 'There is no ectoplasm command'
     # The updater names the package manager and never replaces these files.
     Assert-True ([System.IO.File]::ReadAllText((Join-Path $app 'package-manager')).Trim() -ceq 'scoop') 'The copy is not marked as Scoop''s'
-    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Scoop Apps\GhostWin.lnk'
+    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Scoop Apps\Ectoplasm.lnk'
     Assert-True (Test-Path $shortcut) 'There is no Start menu entry'
-    Invoke-Tool $engine ($run + 'uninstall', 'ghostwin') 'scoop uninstall failed' | Out-Null
-    Assert-True (-not (Test-Path $app) -and -not (Test-Path $shortcut)) 'Scoop left GhostWin behind'
+    Invoke-Tool $engine ($run + 'uninstall', 'ectoplasm') 'scoop uninstall failed' | Out-Null
+    Assert-True (-not (Test-Path $app) -and -not (Test-Path $shortcut)) 'Scoop left Ectoplasm behind'
 }
 
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -147,7 +147,7 @@ try {
         [System.IO.File]::WriteAllText($json, $text, $utf8)
         Test-Manifests $json (Join-Path $root 'package')
         Test-Winget (Join-Path $root 'package\winget') $release.version
-        Test-Scoop (Join-Path $root 'package\scoop\ghostwin.json') $release.version
+        Test-Scoop (Join-Path $root 'package\scoop\ectoplasm.json') $release.version
     }
 } finally {
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id }

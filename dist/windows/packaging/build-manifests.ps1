@@ -5,10 +5,10 @@ Writes the winget and Scoop manifests of a stable release.
 .DESCRIPTION
 Fills the templates beside this script from the release's update.json:
 
-  <OutDir>\winget\shiweis.GhostWin*.yaml   for microsoft/winget-pkgs
-  <OutDir>\scoop\ghostwin.json             for a Scoop bucket
+  <OutDir>\winget\osc508.Ectoplasm*.yaml   for microsoft/winget-pkgs
+  <OutDir>\scoop\ectoplasm.json             for a Scoop bucket
 
-The package names are permanent: users and the package managers find GhostWin
+The package names are permanent: users and the package managers find Ectoplasm
 by them.
 #>
 param(

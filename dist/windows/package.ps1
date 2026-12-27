@@ -6,9 +6,9 @@ Turns a Windows build into the files a release publishes.
 Three stages, run in order:
 
   stage     check the build with verify-build.ps1 and copy the files to ship
-            into <WorkDir>\ghostwin in the portable layout
-  pack      write ghostwin-x64-<AssetVersion>.zip and, with Inno Setup
-            installed, ghostwin-x64-<AssetVersion>-setup.exe from the
+            into <WorkDir>\ectoplasm in the portable layout
+  pack      write ectoplasm-x64-<AssetVersion>.zip and, with Inno Setup
+            installed, ectoplasm-x64-<AssetVersion>-setup.exe from the
             staged files
   manifest  write SHA256SUMS.txt and update.json from the final files
 
@@ -30,7 +30,7 @@ param(
     [string]$ExpectedVersion = '',
     [string]$Commit = '',
     [string]$Tag = '',
-    [string]$Repository = 'shiweis/ghostwin',
+    [string]$Repository = 'osc508/ectoplasm',
     [string]$PublishedAt = '',
     # Fail when Inno Setup is not installed. Without it, `pack` then writes
     # only the ZIP.
@@ -57,7 +57,7 @@ if ($ownsWorkDir) {
 New-Item -ItemType Directory -Force -Path $WorkDir, $OutDir | Out-Null
 $WorkDir = (Get-Item -LiteralPath $WorkDir).FullName
 $OutDir = (Get-Item -LiteralPath $OutDir).FullName
-$stageDir = Join-Path $WorkDir 'ghostwin'
+$stageDir = Join-Path $WorkDir 'ectoplasm'
 
 function Invoke-Stage {
     if (-not $BuildDir) { throw '-BuildDir is required for the stage step.' }
@@ -70,7 +70,7 @@ function Invoke-Stage {
     New-Item -ItemType Directory -Path $stageDir | Out-Null
     # Keep the console launcher and the matching console runtime pair beside
     # the executable.
-    foreach ($name in 'ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe') {
+    foreach ($name in 'ectoplasm.exe', 'ectoplasm.com', 'conpty.dll', 'OpenConsole.exe') {
         Copy-Item -LiteralPath (Join-Path $build "bin\$name") -Destination $stageDir
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination $stageDir
@@ -112,7 +112,7 @@ function Invoke-Pack {
             # ZIP entry names use forward slashes. Compress-Archive on Windows
             # PowerShell 5.1 writes backslashes, which some extractors keep
             # as part of the file name.
-            $entry = 'ghostwin/' + $file.FullName.Substring($prefix.Length).Replace('\', '/')
+            $entry = 'ectoplasm/' + $file.FullName.Substring($prefix.Length).Replace('\', '/')
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, $file.FullName, $entry, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
@@ -173,7 +173,7 @@ try {
         if ($AssetVersion -match '^\d+\.\d+\.\d+' -and $AssetVersion -cne $version) {
             throw "-AssetVersion $AssetVersion names a version other than the executable's, $version."
         }
-        $baseName = 'ghostwin-x64-{0}' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
+        $baseName = 'ectoplasm-x64-{0}' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
         $zipName = "$baseName.zip"
         $setupName = "$baseName-setup"
         if ($Stage -in 'all', 'pack') { Invoke-Pack }

@@ -83,7 +83,7 @@ fn resolve(module: HMODULE, comptime T: type, name: [:0]const u8) Error!T {
         log.err("bundled conpty.dll is missing export {s} err={}", .{ name, windows.GetLastError() });
         return error.ConptyMissingExport;
     };
-    return @ptrCast(address);
+    return @ptrCast(@alignCast(address));
 }
 
 /// The directory, relative to the executable's, that has conpty.dll. Null
@@ -133,9 +133,9 @@ test "Conpty path stays beside executable" {
     const testing = std.testing;
     const L = std.unicode.utf8ToUtf16LeStringLiteral;
     const cases = .{
-        .{ "C:\\Program Files\\GhostWin\\ghostwin.exe", "C:\\Program Files\\GhostWin\\app-1.2.3\\conpty.dll" },
-        .{ "C:/GhostWin/ghostwin.exe", "C:/GhostWin/app-1.2.3\\conpty.dll" },
-        .{ "\\\\server\\share\\ghostwin.exe", "\\\\server\\share\\app-1.2.3\\conpty.dll" },
+        .{ "C:\\Program Files\\Ectoplasm\\ectoplasm.exe", "C:\\Program Files\\Ectoplasm\\app-1.2.3\\conpty.dll" },
+        .{ "C:/Ectoplasm/ectoplasm.exe", "C:/Ectoplasm/app-1.2.3\\conpty.dll" },
+        .{ "\\\\server\\share\\ectoplasm.exe", "\\\\server\\share\\app-1.2.3\\conpty.dll" },
     };
     inline for (cases) |case| {
         var buf: [128]u16 = undefined;
@@ -150,7 +150,7 @@ test "Conpty path stays beside executable" {
 test "Conpty path rejects missing directory and truncation" {
     const testing = std.testing;
     const L = std.unicode.utf8ToUtf16LeStringLiteral;
-    try testing.expectError(error.Unexpected, directoryLen(L("ghostwin.exe")));
+    try testing.expectError(error.Unexpected, directoryLen(L("ectoplasm.exe")));
 
     var buf: [16]u16 = undefined;
     const absolute = L("C:\\bin\\g.exe");

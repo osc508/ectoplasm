@@ -81,7 +81,7 @@ $expectedPlain = @(
     "- Commit: [aaaaaaaaa](https://github.com/owner/repo/commit/$('a' * 40))",
     "- Changes since win-v1.4.0: [compare](https://github.com/owner/repo/compare/win-v1.4.0...$('a' * 40))",
     '',
-    'Run `ghostwin-x64-tip-setup.exe` to install, or extract `ghostwin-x64-tip.zip` and run `ghostwin.exe`.',
+    'Run `ectoplasm-x64-tip-setup.exe` to install, or extract `ectoplasm-x64-tip.zip` and run `ectoplasm.exe`.',
     'Check a download with `gh attestation verify <file> -R owner/repo`.'
 ) -join "`n"
 Assert-Equal $expectedPlain $plain 'tip release notes without changelog text'
@@ -162,7 +162,7 @@ try {
     Assert-Equal 4 $different.Length 'only the four version lines change'
     $rcBytes = [System.IO.File]::ReadAllBytes($rc)
     if ($rcBytes[0] -eq 0xEF) { throw 'The resource file gained a byte order mark.' }
-    if (-not $changed.Contains("GhostWin $dash application resources")) { throw 'The resource file lost its non-ASCII text.' }
+    if (-not $changed.Contains("Ectoplasm $dash application resources")) { throw 'The resource file lost its non-ASCII text.' }
     Set-ResourceVersion -Path $rc -Version '12.34.5'
     Assert-Equal $changed ([System.IO.File]::ReadAllText($rc)) 'setting the same version again changes nothing'
     Assert-Throws { Set-ResourceVersion -Path $rc -Version '1.5' } 'Not a release version' 'malformed resource version'

@@ -11,7 +11,7 @@ function Assert-Throws([scriptblock]$Script, [string]$Pattern, [string]$Message)
     }
 }
 
-$work = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostwin-signature-test-' + [guid]::NewGuid().ToString('N'))
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ('ectoplasm-signature-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 $certificate = $null
 try {
@@ -20,7 +20,7 @@ try {
     # choose what it writes, so the library gets its other name afterwards.
     $unsigned = Join-Path $work 'unsigned.exe'
     $library = Join-Path $work 'unsigned.dll'
-    Add-Type -TypeDefinition 'public class GhostWinSignatureTest {}' -OutputAssembly $library -OutputType Library
+    Add-Type -TypeDefinition 'public class EctoplasmSignatureTest {}' -OutputAssembly $library -OutputType Library
     Move-Item -LiteralPath $library -Destination $unsigned
     foreach ($mode in 'release', 'test') {
         Assert-Throws { & $verify -Path $unsigned -Mode $mode } 'unsigned\.exe is not signed' "an unsigned file, $mode"
@@ -28,7 +28,7 @@ try {
 
     # The private key has to be in a store for Set-AuthenticodeSignature.
     # The certificate is trusted by nothing and is removed below.
-    $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=GhostWin signature test' `
+    $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ectoplasm signature test' `
         -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
     # The console launcher is a program whose name ends in .com.
     foreach ($name in 'signed.exe', 'signed.com') {
@@ -36,7 +36,7 @@ try {
         Copy-Item -LiteralPath $unsigned -Destination $signed
         Set-AuthenticodeSignature -LiteralPath $signed -Certificate $certificate -HashAlgorithm SHA256 | Out-Null
         $line = & $verify -Path $signed -Mode test
-        if ("$line" -notmatch "^$([regex]::Escape($name)): .*signed by 'GhostWin signature test'.*no timestamp") {
+        if ("$line" -notmatch "^$([regex]::Escape($name)): .*signed by 'Ectoplasm signature test'.*no timestamp") {
             throw "A test signature on $name was reported as: $line"
         }
         Assert-Throws { & $verify -Path $signed } 'is not valid' "an untrusted signature on $name, release"
@@ -48,7 +48,7 @@ try {
     $renamed = Join-Path $work 'renamed.com'
     Copy-Item -LiteralPath (Join-Path $work 'signed.exe') -Destination $renamed
     $line = & $verify -Path $renamed -Mode test
-    if ("$line" -notmatch "^renamed\.com: .*signed by 'GhostWin signature test'") {
+    if ("$line" -notmatch "^renamed\.com: .*signed by 'Ectoplasm signature test'") {
         throw "A file renamed after signing was reported as: $line"
     }
 

@@ -13,20 +13,24 @@
 const std = @import("std");
 
 /// Shown in window titles, dialogs, notifications and the tray.
-pub const name = "GhostWin";
+pub const name = "Ectoplasm";
 
 /// `name` for Win32 wide-string parameters.
 pub const name_w = std.unicode.utf8ToUtf16LeStringLiteral(name);
 
 /// The executable's file name without an extension.
-pub const exe_name = "ghostwin";
+pub const exe_name = "ectoplasm";
 
 /// The GitHub repository that publishes releases, as `owner/name`.
-pub const repository = "shiweis/ghostwin";
+pub const repository = "osc508/ectoplasm";
 
-/// `AppGuid` in `dist/windows/installer/ghostwin.iss`, which names the
+/// Whether that repository has releases to update from. It has none yet, and
+/// GhostWin's would replace this app with one that lacks OSC 508.
+pub const has_updates = false;
+
+/// `AppGuid` in `dist/windows/installer/ectoplasm.iss`, which names the
 /// uninstall entry of an installed copy. Neither ever changes.
-pub const installer_guid = "5AE9D390-71CC-4D51-9D5B-29D1AE546650";
+pub const installer_guid = "4DF47472-0042-4983-B614-CC56C290D5BC";
 
 test "the product name does not carry the upstream mark" {
     const testing = std.testing;

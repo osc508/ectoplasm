@@ -12,8 +12,6 @@
 name: Windows Listings
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -86,5 +84,5 @@ jobs:
           Invoke-WebRequest $env:TOOL_URL -OutFile $tool
           if ((Get-FileHash $tool).Hash -cne $env:TOOL_SHA256) { throw 'wingetcreate.exe is not the expected file.' }
           $version = $env:RELEASE_TAG.Substring('win-v'.Length)
-          & $tool submit --no-open --prtitle "shiweis.GhostWin version $version" manifests/winget
+          & $tool submit --no-open --prtitle "osc508.Ectoplasm version $version" manifests/winget
           if ($LASTEXITCODE -ne 0) { throw 'wingetcreate could not submit the manifests.' }

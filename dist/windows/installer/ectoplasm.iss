@@ -1,18 +1,18 @@
-; The per-user GhostWin installer, compiled by dist/windows/package.ps1.
+; The per-user Ectoplasm installer, compiled by dist/windows/package.ps1.
 ;
 ; Installed layout:
-;   ghostwin.exe       the stable path for shortcuts, PATH and taskbar pins
-;   ghostwin.com       the console launcher a shell runs for `ghostwin +action`
+;   ectoplasm.exe       the stable path for shortcuts, PATH and taskbar pins
+;   ectoplasm.com       the console launcher a shell runs for `ectoplasm +action`
 ;   app-<version>\     conpty.dll, OpenConsole.exe, share\ and LICENSE
 ;
 ; Windows cannot overwrite a running executable but can rename it. Setup
-; writes the new app-<version>\ first, renames the old ghostwin.exe aside and
+; writes the new app-<version>\ first, renames the old ectoplasm.exe aside and
 ; then writes the new one, so an update never closes a terminal session. The
 ; launcher is replaced the same way: a CLI action may be running through it.
 ;
 ; build-installer.ps1 passes the required defines: AppVersion (full),
 ; NumericVersion (X.Y.Z.0), SourceDir (the staged portable files) and IconFile.
-; The optional ones let tests install beside a real GhostWin without touching
+; The optional ones let tests install beside a real Ectoplasm without touching
 ; its registration.
 
 #ifndef AppVersion
@@ -27,11 +27,11 @@
 ; Never change this: updates, winget and the uninstall entry find the
 ; installation by it.
 #ifndef AppGuid
-  #define AppGuid "5AE9D390-71CC-4D51-9D5B-29D1AE546650"
+  #define AppGuid "4DF47472-0042-4983-B614-CC56C290D5BC"
 #endif
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + AppGuid + "}_is1"
 #ifndef DisplayName
-  #define DisplayName "GhostWin"
+  #define DisplayName "Ectoplasm"
 #endif
 #ifndef EnvironmentKey
   #define EnvironmentKey "Environment"
@@ -40,7 +40,7 @@
   #define ClassesKey "Software\Classes"
 #endif
 #ifndef AppPathsKey
-  #define AppPathsKey "Software\Microsoft\Windows\CurrentVersion\App Paths\ghostwin.exe"
+  #define AppPathsKey "Software\Microsoft\Windows\CurrentVersion\App Paths\ectoplasm.exe"
 #endif
 
 [Setup]
@@ -48,10 +48,10 @@ AppId={{{#AppGuid}}
 AppName={#DisplayName}
 AppVersion={#AppVersion}
 AppVerName={#DisplayName} {#AppVersion}
-AppPublisher=GhostWin
-AppPublisherURL=https://ghostwin.dev
-AppSupportURL=https://github.com/shiweis/ghostwin/issues
-AppUpdatesURL=https://github.com/shiweis/ghostwin/releases
+AppPublisher=Ectoplasm
+AppPublisherURL=https://github.com/osc508/ectoplasm
+AppSupportURL=https://github.com/osc508/ectoplasm/issues
+AppUpdatesURL=https://github.com/osc508/ectoplasm/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\{#DisplayName}
@@ -65,17 +65,17 @@ MinVersion=10.0.17763
 ; files open, which would end terminal sessions.
 CloseApplications=no
 RestartApplications=no
-SetupMutex=GhostWinSetup-{#AppGuid}
+SetupMutex=EctoplasmSetup-{#AppGuid}
 ChangesEnvironment=yes
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dynamic
 SetupIconFile={#IconFile}
-UninstallDisplayIcon={app}\ghostwin.exe
+UninstallDisplayIcon={app}\ectoplasm.exe
 
 [Tasks]
-Name: addtopath; Description: "Add GhostWin to PATH"
-Name: contextmenu; Description: "Add ""Open GhostWin here"" to the folder menu in File Explorer"
+Name: addtopath; Description: "Add Ectoplasm to PATH"
+Name: contextmenu; Description: "Add ""Open Ectoplasm here"" to the folder menu in File Explorer"
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 ; Order matters: the executable comes last, once everything it needs is there.
@@ -86,11 +86,11 @@ Source: "{#SourceDir}\conpty.dll"; DestDir: "{app}\app-{#AppVersion}"; Flags: re
 Source: "{#SourceDir}\OpenConsole.exe"; DestDir: "{app}\app-{#AppVersion}"; Flags: replacesameversion uninsneveruninstall
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall
 Source: "{#SourceDir}\share\*"; DestDir: "{app}\app-{#AppVersion}\share"; Flags: ignoreversion recursesubdirs uninsneveruninstall
-Source: "{#SourceDir}\ghostwin.com"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldLauncher
+Source: "{#SourceDir}\ectoplasm.com"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldLauncher
 ; The test leaves the executable out as "Skip this file" does, either because
 ; the old one could not be renamed, or after it was.
 #ifndef TestSkipExecutable
-Source: "{#SourceDir}\ghostwin.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldExecutable
+Source: "{#SourceDir}\ectoplasm.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldExecutable
 #elif TestSkipExecutable == "renamed"
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: MoveOldExecutable
 #endif
@@ -100,7 +100,7 @@ Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\locked"; Flags: ignoreversion
 #endif
 
 [Run]
-Filename: "{app}\ghostwin.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Start GhostWin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ectoplasm.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Start Ectoplasm"; Flags: nowait postinstall skipifsilent
 
 ; Shortcuts, PATH and the folder menu are made in CurStepChanged instead of
 ; [Icons] and [Registry]. When an update fails late, Setup's rollback deletes
@@ -128,13 +128,13 @@ var
   Current, Target: String;
   N: Integer;
 begin
-  Current := ExpandConstant('{app}\ghostwin.exe');
+  Current := ExpandConstant('{app}\ectoplasm.exe');
   if not FileExists(Current) then
     exit;
   N := 0;
   repeat
     N := N + 1;
-    Target := ExpandConstant('{app}\ghostwin-') + IntToStr(N) + '.old.exe';
+    Target := ExpandConstant('{app}\ectoplasm-') + IntToStr(N) + '.old.exe';
   until not FileExists(Target);
   if RenameFile(Current, Target) then begin
     MovedTo := Target;
@@ -151,13 +151,13 @@ var
   Current, Target: String;
   N: Integer;
 begin
-  Current := ExpandConstant('{app}\ghostwin.com');
+  Current := ExpandConstant('{app}\ectoplasm.com');
   if not FileExists(Current) then
     exit;
   N := 0;
   repeat
     N := N + 1;
-    Target := ExpandConstant('{app}\ghostwin-') + IntToStr(N) + '.old.com';
+    Target := ExpandConstant('{app}\ectoplasm-') + IntToStr(N) + '.old.com';
   until not FileExists(Target);
   if RenameFile(Current, Target) then begin
     MovedLauncherTo := Target;
@@ -189,14 +189,14 @@ begin
     end;
 end;
 
-{ Deletes renamed executables and launchers. False means an older GhostWin,
+{ Deletes renamed executables and launchers. False means an older Ectoplasm,
   or a CLI action of one, is still running. }
 function DeleteOldExecutables: Boolean;
 var
   Launchers: Boolean;
 begin
-  Launchers := DeleteOldFiles('ghostwin-*.old.com');
-  Result := DeleteOldFiles('ghostwin-*.old.exe') and Launchers;
+  Launchers := DeleteOldFiles('ectoplasm-*.old.com');
+  Result := DeleteOldFiles('ectoplasm-*.old.exe') and Launchers;
 end;
 
 { /DIR can name a directory with other things in it. }
@@ -207,7 +207,7 @@ begin
 end;
 
 { Removes every version directory except Keep. Only call this when no older
-  GhostWin runs: a directory can be renamed and its files deleted while a
+  Ectoplasm runs: a directory can be renamed and its files deleted while a
   process still needs them. }
 procedure DeleteVersionDirs(const Keep: String);
 var
@@ -270,13 +270,13 @@ procedure UpdateFolderMenu(const Parent: String; const Add: Boolean);
 var
   Key, Exe: String;
 begin
-  Key := '{#ClassesKey}\' + Parent + '\shell\GhostWin';
+  Key := '{#ClassesKey}\' + Parent + '\shell\Ectoplasm';
   if not Add then begin
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, Key);
     exit;
   end;
-  Exe := ExpandConstant('{app}\ghostwin.exe');
-  if not (RegWriteStringValue(HKEY_CURRENT_USER, Key, '', 'Open GhostWin here') and
+  Exe := ExpandConstant('{app}\ectoplasm.exe');
+  if not (RegWriteStringValue(HKEY_CURRENT_USER, Key, '', 'Open Ectoplasm here') and
           RegWriteStringValue(HKEY_CURRENT_USER, Key, 'Icon', Exe) and
           RegWriteStringValue(HKEY_CURRENT_USER, Key + '\command', '',
             '"' + Exe + '" --working-directory="%V."')) then
@@ -290,22 +290,22 @@ begin
   UpdateFolderMenu('Drive', Add);
 end;
 
-{ The Run dialog looks here before PATH. On PATH it finds ghostwin.com first,
+{ The Run dialog looks here before PATH. On PATH it finds ectoplasm.com first,
   a console program, and Windows shows a console window for it before the
-  launcher has started GhostWin. }
+  launcher has started Ectoplasm. }
 procedure UpdateAppPath(const Add: Boolean);
 begin
   if not Add then
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, '{#AppPathsKey}')
   else if not RegWriteStringValue(HKEY_CURRENT_USER, '{#AppPathsKey}', '',
-      ExpandConstant('{app}\ghostwin.exe')) then
+      ExpandConstant('{app}\ectoplasm.exe')) then
     Log('Could not write the application path');
 end;
 
 procedure CreateShortcut(const Path: String);
 begin
   try
-    CreateShellLink(Path, '', ExpandConstant('{app}\ghostwin.exe'), '', ExpandConstant('{%USERPROFILE}'), '', 0, SW_SHOWNORMAL);
+    CreateShellLink(Path, '', ExpandConstant('{app}\ectoplasm.exe'), '', ExpandConstant('{%USERPROFILE}'), '', 0, SW_SHOWNORMAL);
   except
     Log('Could not create ' + Path + ': ' + GetExceptionMessage);
   end;
@@ -336,13 +336,13 @@ var
   Attempt: Integer;
 begin
   Result := False;
-  Current := ExpandConstant('{app}\ghostwin.exe');
+  Current := ExpandConstant('{app}\ectoplasm.exe');
   for Attempt := 1 to 10 do begin
     if not FileExists(Current) then
       exit;
     try
       Hash := GetSHA256OfFile(Current);
-      Result := CompareText(Hash, '{#GetSHA256OfFile(SourceDir + "\ghostwin.exe")}') = 0;
+      Result := CompareText(Hash, '{#GetSHA256OfFile(SourceDir + "\ectoplasm.exe")}') = 0;
       exit;
     except
       Log('Could not read the new executable: ' + GetExceptionMessage);
@@ -373,7 +373,7 @@ var
   Current: String;
   Attempt: Integer;
 begin
-  Current := ExpandConstant('{app}\ghostwin.exe');
+  Current := ExpandConstant('{app}\ectoplasm.exe');
   for Attempt := 1 to 10 do begin
     if MovedTo = '' then
       break;
@@ -400,7 +400,7 @@ var
   Current: String;
   Attempt: Integer;
 begin
-  Current := ExpandConstant('{app}\ghostwin.com');
+  Current := ExpandConstant('{app}\ectoplasm.com');
   for Attempt := 1 to 10 do begin
     if MovedLauncherTo = '' then
       break;
@@ -432,7 +432,7 @@ begin
     RestoreOldExecutable;
     RestoreOldLauncher;
     RestoreOldRegistration;
-    SuppressibleMsgBox('GhostWin was not updated because ghostwin.exe could not be replaced. Run Setup again.',
+    SuppressibleMsgBox('Ectoplasm was not updated because ectoplasm.exe could not be replaced. Run Setup again.',
       mbError, MB_OK, IDOK);
     exit;
   end;
@@ -518,11 +518,11 @@ function CanUninstall: Boolean;
 var
   Executables, Launchers: Boolean;
 begin
-  Executables := AnyRunning('ghostwin*.exe');
-  Launchers := AnyRunning('ghostwin*.com');
-  Result := not (CheckForMutexes('GhostWinSetup-{#AppGuid}') or Executables or Launchers);
+  Executables := AnyRunning('ectoplasm*.exe');
+  Launchers := AnyRunning('ectoplasm*.com');
+  Result := not (CheckForMutexes('EctoplasmSetup-{#AppGuid}') or Executables or Launchers);
   if not Result then
-    SuppressibleMsgBox('GhostWin or its installer is running. Close all GhostWin windows, then uninstall it again.',
+    SuppressibleMsgBox('Ectoplasm or its installer is running. Close all Ectoplasm windows, then uninstall it again.',
       mbError, MB_OK, IDOK);
 end;
 

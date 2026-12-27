@@ -3,8 +3,8 @@
   SignPath artifact configuration `executables`.
 
   The Sign job of .github/workflows/windows-release.yml hands over one
-  workflow artifact, which GitHub delivers as a ZIP: GhostWin's own two
-  programs. The console launcher, ghostwin.com, travels under a name that
+  workflow artifact, which GitHub delivers as a ZIP: Ectoplasm's own two
+  programs. The console launcher, ectoplasm.com, travels under a name that
   ends in .exe and gets its name back afterwards.
 
   The signature takes no description: SignPath writes its own for an
@@ -18,10 +18,10 @@
     <parameter name="productVersion" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="ghostwin.exe" product-name="GhostWin" product-version="${productVersion}">
+    <pe-file path="ectoplasm.exe" product-name="Ectoplasm" product-version="${productVersion}">
       <authenticode-sign />
     </pe-file>
-    <pe-file path="ghostwin-launcher.exe">
+    <pe-file path="ectoplasm-launcher.exe">
       <authenticode-sign />
     </pe-file>
   </zip-file>

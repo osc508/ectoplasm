@@ -178,13 +178,13 @@ foreach ($timeout in @('60s', '1s')) {
         Assert-Answers $second $four 'the window restored a second time'
         Write-Output 'PASS=redo closes the window again and a second undo restores it'
 
-        # The programs end: every pane closes and GhostWin quits, although
+        # The programs end: every pane closes and Ectoplasm quits, although
         # undo steps still hold panes.
         if (@(Get-Process -Id @($one, $two, $three, $four)).Count -ne 4) { throw 'A process was lost.' }
         [IO.File]::WriteAllText((Join-Path $taskDir 'exit'), '')
         if (-not $proc.WaitForExit(20000)) { throw "Quit timed out. Logs in $taskDir" }
         if ($proc.ExitCode -ne 0) { throw "Quit exited with code $($proc.ExitCode). Logs in $taskDir" }
-        Write-Output 'PASS=GhostWin quits cleanly while undo steps hold panes'
+        Write-Output 'PASS=Ectoplasm quits cleanly while undo steps hold panes'
         $passed = $true
     } finally {
         [IO.File]::WriteAllText((Join-Path $taskDir 'exit'), '')
