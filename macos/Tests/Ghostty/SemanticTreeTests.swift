@@ -539,6 +539,26 @@ struct SemanticTreeTests {
         #expect(!button.accessibilityPerformPress() && button.accessibilityCustomActions() == nil)
     }
 
+    @Test func aWaitingTreeIsPresentedBeforeText() throws {
+        presenter.flush()
+        #expect(!presenter.replacesText)
+
+        // The core has the first tree, but nothing has said so yet.
+        try show([node(1, "button", ["label": "Run"])])
+        let tree = program.tree
+        program.tree = nil
+        presenter.refresh()
+        #expect(!presenter.replacesText)
+        program.tree = tree
+        presenter.flush()
+        #expect(presenter.replacesText)
+
+        // Without news, there's nothing to do again.
+        program.posted = []
+        presenter.flush()
+        #expect(program.posted.isEmpty)
+    }
+
     @Test func textOffsetsAreConverted() throws {
         try show([node(1, "textbox", ["multiline": true, "value": "a👻b\ncd", "sel": ["anchor": 5, "focus": 2], "actions": ["set_selection"]])])
         let field = try element(1)

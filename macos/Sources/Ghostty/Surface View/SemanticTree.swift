@@ -599,6 +599,13 @@ class SemanticTreePresenter {
         }
     }
 
+    /// Presents a tree that is waiting now, so that it comes before the text
+    /// it describes. The core may have it before we are told.
+    func flush() {
+        guard refreshing || (snapshot == nil && source.tree() != nil) else { return }
+        refresh()
+    }
+
     func refresh() {
         let old = snapshot
         let oldElements = elements

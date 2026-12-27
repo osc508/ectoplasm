@@ -2238,6 +2238,12 @@ pub const CAPI = struct {
         return .fromSlice(json orelse return .empty);
     }
 
+    /// How long to keep changes to the text from assistive technologies, in
+    /// milliseconds, because the program may be about to describe it.
+    export fn ghostty_surface_semantic_tree_text_hold(surface: *Surface) u64 {
+        return surface.core_surface.semanticTreeTextHold();
+    }
+
     fn semanticTreeJson(core_surface: *CoreSurface) !?[]u8 {
         var arena: std.heap.ArenaAllocator = .init(global.alloc());
         defer arena.deinit();

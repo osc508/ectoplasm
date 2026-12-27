@@ -241,6 +241,7 @@ extension Ghostty {
         // What accessibility clients read, and what they were last told about.
         private(set) var cachedAccessibilityText: CachedValue<AccessibilityText>
         private var notifiedAccessibilityText = AccessibilityText()
+        private var isHoldingAccessibilityText = false
 
         /// Event monitor (see individual events for why)
         private var eventMonitor: Any?
@@ -2522,10 +2523,25 @@ extension Ghostty.SurfaceView {
 
     /// Tells assistive technologies what changed since the last call.
     private func postAccessibilityTextChanges() {
+        // A tree that came along with this text goes first.
+        semanticTree.flush()
+
         // The program's own elements say what changed. Once they're gone, the
         // text counts as new, so that the line with the cursor is read.
         guard !semanticTree.replacesText else {
             notifiedAccessibilityText = .init()
+            return
+        }
+
+        // A program that is starting may be about to describe what it drew. If
+        // it doesn't, this is still news afterwards.
+        if let surface, case let hold = ghostty_surface_semantic_tree_text_hold(surface), hold > 0 {
+            guard !isHoldingAccessibilityText else { return }
+            isHoldingAccessibilityText = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(hold) + 1)) { [weak self] in
+                self?.isHoldingAccessibilityText = false
+                self?.postAccessibilityTextChanges()
+            }
             return
         }
 
