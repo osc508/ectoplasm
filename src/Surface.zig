@@ -7412,17 +7412,33 @@ pub fn semanticTreeSnapshot(self: *Surface, arena: Allocator) !?SemanticTreeSnap
 }
 
 /// Whether the program has an OSC 508 tree, and whether that stands in for
-/// what is on the screen. It's awaited once the program has said that it can
-/// send one, and something wants it.
+/// what is on the screen. It's awaited while a program that is starting may be
+/// about to send one (see `semanticTreeTextHold`).
 pub fn semanticTreeState(self: *Surface) enum { none, awaited, replace, supplement } {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
-    const session = &self.io.terminal_stream.handler.semantic_tree.session;
-    const tree = if (session.tree) |*v| v else return if (session.enabled and session.wanted) .awaited else .none;
+    const endpoint = &self.io.terminal_stream.handler.semantic_tree;
+    const tree = if (endpoint.session.tree) |*v| v else return if (endpoint.textHold(termio.StreamHandler.semanticTreeNow()) > 0) .awaited else .none;
     return switch (tree.presentation) {
         .replace => .replace,
         .supplement => .supplement,
     };
+}
+
+/// Whether the program describes its interface now.
+pub fn hasSemanticTree(self: *Surface) bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal_stream.handler.semantic_tree.session.tree != null;
+}
+
+/// How long to keep changes to the text on the screen from assistive
+/// technologies, in milliseconds, because a program that is starting may be
+/// about to describe its interface.
+pub fn semanticTreeTextHold(self: *Surface) u64 {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal_stream.handler.semantic_tree.textHold(termio.StreamHandler.semanticTreeNow());
 }
 
 /// Take what the program has asked to have announced. Everything in the

@@ -84,8 +84,6 @@ core: ?*CoreSurface = null,
 /// The core was told that a client wants trees.
 tree_wanted: bool = false,
 tree: SemanticTree = .init(alloc),
-/// Since when a program has said that a tree comes, and sent none.
-tree_awaited_at: ?u64 = null,
 /// The text of a node, for the request that is running.
 node_text: NodeText = .{},
 
@@ -402,17 +400,10 @@ fn updateTree(self: *Accessibility, events: *SemanticTree.Events) !?u64 {
 /// tree comes, the text is only late.
 fn textIsQuiet(self: *Accessibility) bool {
     const core = self.core orelse return false;
-    const state = core.semanticTreeState();
-    if (state != .awaited) self.tree_awaited_at = null;
-    return switch (state) {
+    return switch (core.semanticTreeState()) {
         .none, .supplement => false,
-        .replace => true,
-        .awaited => awaited: {
-            const now = w32.GetTickCount64();
-            const since = self.tree_awaited_at orelse now;
-            self.tree_awaited_at = since;
-            break :awaited now - since < 1000;
-        },
+        // The wait has a limit of its own.
+        .replace, .awaited => true,
     };
 }
 
