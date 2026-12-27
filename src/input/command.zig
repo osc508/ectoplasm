@@ -741,11 +741,8 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Toggle the background opacity of a window that started transparent."),
         }},
 
-        .check_for_updates => comptime &.{.{
-            .action = .check_for_updates,
-            .title = i18n.N_("Check for Updates"),
-            .description = i18n.N_("Check for updates to the application."),
-        }},
+        // This app doesn't update itself.
+        .check_for_updates => comptime &.{},
 
         .undo => comptime &.{.{
             .action = .undo,

@@ -22,8 +22,8 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
 #: dist/linux/ghostty_nautilus.py:53
-msgid "Open in Ghostty"
-msgstr "Abrir no Ghostty"
+msgid "Open in Ectoplasm"
+msgstr "Abrir no Ectoplasm"
 
 #: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
@@ -174,13 +174,13 @@ msgstr "Recarregar configuração"
 
 #: src/apprt/gtk/ui/1.3/debug-warning.blp:6
 msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
+"⚠️ You're running a debug build of Ectoplasm! Performance will be degraded."
 msgstr ""
-"⚠️ Você está rodando uma build de debug do Ghostty! O desempenho será afetado."
+"⚠️ Você está rodando uma build de debug do Ectoplasm! O desempenho será afetado."
 
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty: Inspetor do terminal"
+msgid "Ectoplasm: Terminal Inspector"
+msgstr "Ectoplasm: Inspetor do terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -203,8 +203,8 @@ msgid "Terminal Inspector"
 msgstr "Inspetor de terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:328
-msgid "About Ghostty"
-msgstr "Sobre o Ghostty"
+msgid "About Ectoplasm"
+msgstr "Sobre o Ectoplasm"
 
 #: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
 msgid "Quit"
@@ -328,8 +328,8 @@ msgstr ""
 "comandos podem ser executados."
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:183
-msgid "Quit Ghostty?"
-msgstr "Fechar Ghostty?"
+msgid "Quit Ectoplasm?"
+msgstr "Fechar Ectoplasm?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
@@ -446,8 +446,8 @@ msgid "Cleared clipboard"
 msgstr "Área de transferência limpa"
 
 #: src/apprt/gtk/class/window.zig:2032
-msgid "Ghostty Developers"
-msgstr "Desenvolvedores do Ghostty"
+msgid "Ectoplasm Developers"
+msgstr "Desenvolvedores do Ectoplasm"
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1231,5 +1231,5 @@ msgid "Quit the application."
 msgstr "Sair do aplicativo."
 
 #: src/input/command.zig:732
-msgid "Put a little Ghostty in your terminal."
-msgstr "Colocar um pouco de Ghostty no seu terminal."
+msgid "Put a little Ectoplasm in your terminal."
+msgstr "Colocar um pouco de Ectoplasm no seu terminal."

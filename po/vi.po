@@ -18,8 +18,8 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 #: dist/linux/ghostty_nautilus.py:53
-msgid "Open in Ghostty"
-msgstr "Mở Ghostty"
+msgid "Open in Ectoplasm"
+msgstr "Mở Ectoplasm"
 
 #: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
@@ -169,14 +169,14 @@ msgstr "Tải lại cấu hình"
 
 #: src/apprt/gtk/ui/1.3/debug-warning.blp:6
 msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
+"⚠️ You're running a debug build of Ectoplasm! Performance will be degraded."
 msgstr ""
-"⚠️ Bạn đang chạy bản build thử nghiệm (debug) của Ghostty! Hiệu năng sẽ bị "
+"⚠️ Bạn đang chạy bản build thử nghiệm (debug) của Ectoplasm! Hiệu năng sẽ bị "
 "giảm."
 
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty: Bộ kiểm tra Terminal"
+msgid "Ectoplasm: Terminal Inspector"
+msgstr "Ectoplasm: Bộ kiểm tra Terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -199,8 +199,8 @@ msgid "Terminal Inspector"
 msgstr "Bộ kiểm tra Terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:328
-msgid "About Ghostty"
-msgstr "Về Ghostty"
+msgid "About Ectoplasm"
+msgstr "Về Ectoplasm"
 
 #: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
 msgid "Quit"
@@ -324,8 +324,8 @@ msgstr ""
 "thực thi."
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:183
-msgid "Quit Ghostty?"
-msgstr "Thoát Ghostty?"
+msgid "Quit Ectoplasm?"
+msgstr "Thoát Ectoplasm?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
@@ -442,8 +442,8 @@ msgid "Cleared clipboard"
 msgstr "Đã xóa sạch bảng tạm"
 
 #: src/apprt/gtk/class/window.zig:2032
-msgid "Ghostty Developers"
-msgstr "Các nhà phát triển Ghostty"
+msgid "Ectoplasm Developers"
+msgstr "Các nhà phát triển Ectoplasm"
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1209,5 +1209,5 @@ msgid "Quit the application."
 msgstr "Thoát ứng dụng."
 
 #: src/input/command.zig:732
-msgid "Put a little Ghostty in your terminal."
-msgstr "Mang một chút Ghostty vào terminal của bạn."
+msgid "Put a little Ectoplasm in your terminal."
+msgstr "Mang một chút Ectoplasm vào terminal của bạn."

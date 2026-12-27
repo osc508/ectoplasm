@@ -20,8 +20,8 @@ msgstr ""
 "n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
 #: dist/linux/ghostty_nautilus.py:53
-msgid "Open in Ghostty"
-msgstr "Відкрити в Ghostty"
+msgid "Open in Ectoplasm"
+msgstr "Відкрити в Ectoplasm"
 
 #: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
@@ -172,13 +172,13 @@ msgstr "Перезавантажити налаштування"
 
 #: src/apprt/gtk/ui/1.3/debug-warning.blp:6
 msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
+"⚠️ You're running a debug build of Ectoplasm! Performance will be degraded."
 msgstr ""
-"⚠️ Ви використовуєте збірку Ghostty для налагодження! Швидкодія буде нижчою."
+"⚠️ Ви використовуєте збірку Ectoplasm для налагодження! Швидкодія буде нижчою."
 
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty: Інспектор терміналу"
+msgid "Ectoplasm: Terminal Inspector"
+msgstr "Ectoplasm: Інспектор терміналу"
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -201,8 +201,8 @@ msgid "Terminal Inspector"
 msgstr "Інспектор терміналу"
 
 #: src/apprt/gtk/ui/1.4/window.blp:328
-msgid "About Ghostty"
-msgstr "Про Ghostty"
+msgid "About Ectoplasm"
+msgstr "Про Ectoplasm"
 
 #: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
 msgid "Quit"
@@ -326,8 +326,8 @@ msgstr ""
 "можуть бути виконані деякі команди."
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:183
-msgid "Quit Ghostty?"
-msgstr "Вийти з Ghostty?"
+msgid "Quit Ectoplasm?"
+msgstr "Вийти з Ectoplasm?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
@@ -444,8 +444,8 @@ msgid "Cleared clipboard"
 msgstr "Буфер обміну очищено"
 
 #: src/apprt/gtk/class/window.zig:2032
-msgid "Ghostty Developers"
-msgstr "Розробники Ghostty"
+msgid "Ectoplasm Developers"
+msgstr "Розробники Ectoplasm"
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1211,5 +1211,5 @@ msgid "Quit the application."
 msgstr "Вийти із застосунку."
 
 #: src/input/command.zig:732
-msgid "Put a little Ghostty in your terminal."
-msgstr "Вставити маленького Ghostty у ваш термінал."
+msgid "Put a little Ectoplasm in your terminal."
+msgstr "Вставити маленького Ectoplasm у ваш термінал."

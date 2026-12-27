@@ -8,6 +8,10 @@ const locales = @import("../os/i18n_locales.zig").locales;
 
 const domain = "com.mitchellh.ghostty";
 
+/// The name the translations are installed under, which is where the app
+/// looks for them. Must match `bundle_id` in `src/build_config.zig`.
+const installed_domain = "io.github.osc508.ectoplasm";
+
 owner: *std.Build,
 steps: []*std.Build.Step,
 
@@ -37,7 +41,7 @@ pub fn init(b: *std.Build, cfg: *const Config) !GhosttyI18n {
             msgfmt.captureStdOut(.{}),
             std.fmt.comptimePrint(
                 "share/locale/{s}/LC_MESSAGES/{s}.mo",
-                .{ target_locale, domain },
+                .{ target_locale, installed_domain },
             ),
         ).step);
     }

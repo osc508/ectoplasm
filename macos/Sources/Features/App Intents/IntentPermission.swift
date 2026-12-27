@@ -44,8 +44,8 @@ func requestIntentPermission() async -> Bool {
             }
 
             PermissionRequest.show(
-                "com.mitchellh.ghostty.shortcutsPermission",
-                message: "Allow Shortcuts to interact with Ghostty?",
+                "io.github.osc508.ectoplasm.shortcutsPermission",
+                message: "Allow Shortcuts to interact with Ectoplasm?",
                 allowDuration: .forever,
                 rememberDuration: nil,
             ) { response in

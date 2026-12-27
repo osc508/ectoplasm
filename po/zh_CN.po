@@ -20,8 +20,8 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 
 #: dist/linux/ghostty_nautilus.py:53
-msgid "Open in Ghostty"
-msgstr "在 Ghostty 中打开"
+msgid "Open in Ectoplasm"
+msgstr "在 Ectoplasm 中打开"
 
 #: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
@@ -171,12 +171,12 @@ msgstr "重新加载配置"
 
 #: src/apprt/gtk/ui/1.3/debug-warning.blp:6
 msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
-msgstr "⚠️ Ghostty 正在以调试模式运行！性能将大打折扣。"
+"⚠️ You're running a debug build of Ectoplasm! Performance will be degraded."
+msgstr "⚠️ Ectoplasm 正在以调试模式运行！性能将大打折扣。"
 
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty 终端调试器"
+msgid "Ectoplasm: Terminal Inspector"
+msgstr "Ectoplasm 终端调试器"
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -199,8 +199,8 @@ msgid "Terminal Inspector"
 msgstr "终端调试器"
 
 #: src/apprt/gtk/ui/1.4/window.blp:328
-msgid "About Ghostty"
-msgstr "关于 Ghostty"
+msgid "About Ectoplasm"
+msgstr "关于 Ectoplasm"
 
 #: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
 msgid "Quit"
@@ -317,8 +317,8 @@ msgid ""
 msgstr "将以下内容粘贴至终端内将可能执行有害命令。"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:183
-msgid "Quit Ghostty?"
-msgstr "退出 Ghostty 吗？"
+msgid "Quit Ectoplasm?"
+msgstr "退出 Ectoplasm 吗？"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
@@ -437,8 +437,8 @@ msgid "Cleared clipboard"
 msgstr "已清空剪贴板"
 
 #: src/apprt/gtk/class/window.zig:2032
-msgid "Ghostty Developers"
-msgstr "Ghostty 开发团队"
+msgid "Ectoplasm Developers"
+msgstr "Ectoplasm 开发团队"
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1178,5 +1178,5 @@ msgid "Quit the application."
 msgstr "退出应用。"
 
 #: src/input/command.zig:732
-msgid "Put a little Ghostty in your terminal."
-msgstr "把一只小 Ghostty 塞进终端里。"
+msgid "Put a little Ectoplasm in your terminal."
+msgstr "把一只小 Ectoplasm 塞进终端里。"

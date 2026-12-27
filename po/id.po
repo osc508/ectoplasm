@@ -20,8 +20,8 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: dist/linux/ghostty_nautilus.py:53
-msgid "Open in Ghostty"
-msgstr "Buka di Ghostty"
+msgid "Open in Ectoplasm"
+msgstr "Buka di Ectoplasm"
 
 #: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
@@ -172,13 +172,13 @@ msgstr "Muat Ulang Konfigurasi"
 
 #: src/apprt/gtk/ui/1.3/debug-warning.blp:6
 msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
+"⚠️ You're running a debug build of Ectoplasm! Performance will be degraded."
 msgstr ""
-"⚠️ Anda sedang menjalankan versi debug dari Ghostty! Performa akan menurun."
+"⚠️ Anda sedang menjalankan versi debug dari Ectoplasm! Performa akan menurun."
 
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty: Inspektur Terminal"
+msgid "Ectoplasm: Terminal Inspector"
+msgstr "Ectoplasm: Inspektur Terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -201,8 +201,8 @@ msgid "Terminal Inspector"
 msgstr "Inspektur Terminal"
 
 #: src/apprt/gtk/ui/1.4/window.blp:328
-msgid "About Ghostty"
-msgstr "Tentang Ghostty"
+msgid "About Ectoplasm"
+msgstr "Tentang Ectoplasm"
 
 #: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
 msgid "Quit"
@@ -326,8 +326,8 @@ msgstr ""
 "beberapa perintah mungkin dijalankan."
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:183
-msgid "Quit Ghostty?"
-msgstr "Keluar dari Ghostty?"
+msgid "Quit Ectoplasm?"
+msgstr "Keluar dari Ectoplasm?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
@@ -444,8 +444,8 @@ msgid "Cleared clipboard"
 msgstr "Papan klip dibersihkan"
 
 #: src/apprt/gtk/class/window.zig:2032
-msgid "Ghostty Developers"
-msgstr "Pengembang Ghostty"
+msgid "Ectoplasm Developers"
+msgstr "Pengembang Ectoplasm"
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1209,5 +1209,5 @@ msgid "Quit the application."
 msgstr "Keluar dari aplikasi."
 
 #: src/input/command.zig:732
-msgid "Put a little Ghostty in your terminal."
-msgstr "Taruh Ghostty kecil di terminal Anda."
+msgid "Put a little Ectoplasm in your terminal."
+msgstr "Taruh Ectoplasm kecil di terminal Anda."
