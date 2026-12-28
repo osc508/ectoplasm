@@ -25,7 +25,8 @@ There are no downloads yet, so you have to build Ectoplasm yourself. It's based
 on development versions of Ghostty and GhostWin, and it doesn't update itself.
 
 Automated checks of what each app tells screen readers pass on all three
-systems. Nobody has listened to the finished apps yet, so expect rough edges.
+systems. The Mac app has also been tried with VoiceOver. Nobody has listened to
+the Linux and Windows apps yet, so expect rough edges there.
 
 Known problems:
 
