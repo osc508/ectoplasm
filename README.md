@@ -21,8 +21,9 @@ problems here](https://github.com/osc508/ectoplasm/issues) and not to them.
 
 ## Status
 
-There are no downloads yet, so you have to build Ectoplasm yourself. It's based
-on development versions of Ghostty and GhostWin, and it doesn't update itself.
+There's a download for macOS. On Linux and Windows, you have to build Ectoplasm
+yourself. It's based on development versions of Ghostty and GhostWin, and it
+doesn't update itself.
 
 Automated checks of what each app tells screen readers pass on all three
 systems. The Mac app has also been tried with VoiceOver. Nobody has listened to
@@ -34,6 +35,15 @@ Known problems:
   does in the text fields of programs that support OSC 508.
 - On Windows, you need a graphics driver with OpenGL 4.3. Without one, the
   window may stay empty.
+
+## Downloading
+
+[Download Ectoplasm for macOS](https://github.com/osc508/ectoplasm/releases/latest/download/Ectoplasm-macos.zip),
+open the zip and move Ectoplasm to your Applications folder. It needs macOS 13 or
+later, and runs on Apple silicon and Intel.
+
+The [releases page](https://github.com/osc508/ectoplasm/releases) also has a
+version of fzf that supports OSC 508, to try in it.
 
 ## Building
 
@@ -80,7 +90,8 @@ The app is `zig-out\bin\ectoplasm.exe`. Keep the `share` folder beside `bin`.
 ## Trying it out
 
 The released versions of most programs don't support OSC 508, so you need one
-that does. Our fork of fzf is a good first one. It takes
+that does. Our fork of fzf is a good first one. On macOS, you can get it from the
+[releases page](https://github.com/osc508/ectoplasm/releases). Otherwise it takes
 [Go](https://go.dev/dl/) to build, and our Go library has to be in the folder
 next to it. Run this outside the `ectoplasm` folder:
 
