@@ -41,10 +41,11 @@ Known problems:
 On macOS, with [Homebrew](https://brew.sh):
 
 ```sh
-brew install --cask osc508/tap/ectoplasm osc508/tap/fzf-osc508
+brew install --cask osc508/tap/ectoplasm osc508/tap/fzf
 ```
 
-`fzf-osc508` is a version of fzf that supports OSC 508, to try in it. The
+This also installs a version of fzf that supports OSC 508, to try in it. If you
+already have fzf from Homebrew, run `brew unlink fzf` first. The
 [Ectoplasm page](https://osc508.github.io/ectoplasm/) has downloads and
 instructions for people without Homebrew.
 
@@ -107,9 +108,11 @@ The app is `zig-out\bin\ectoplasm.exe`. Keep the `share` folder beside `bin`.
 
 The released versions of most programs don't support OSC 508, so you need one
 that does. Our fork of fzf is a good first one. On macOS, Homebrew installs it as
-`fzf-osc508`, as above. Otherwise it takes
-[Go](https://go.dev/dl/) to build, and our Go library has to be in the folder
-next to it. Run this outside the `ectoplasm` folder:
+`fzf`, as above. The [fzf page](https://osc508.github.io/downloads/fzf/) has
+downloads for macOS, Linux and Windows.
+
+To build it yourself, you need [Go](https://go.dev/dl/), and our Go library has
+to be in the folder next to it. Run this outside the `ectoplasm` folder:
 
 ```sh
 git clone https://github.com/osc508/go
@@ -118,20 +121,21 @@ cd fzf
 go build
 ```
 
-Turn on your screen reader, open Ectoplasm, go to the `fzf` folder and run:
+Turn on your screen reader, open Ectoplasm and run:
 
 ```sh
-./fzf
+fzf
 ```
 
-In PowerShell or the Windows command prompt, that's `.\fzf`.
+If you built it yourself, go to the `fzf` folder and run `./fzf` instead. In
+PowerShell or the Windows command prompt, that's `.\fzf`.
 
 Your screen reader should announce a search field. Type to filter the files, and
 use the arrow keys to move through the results. To compare, run it again without
 OSC 508:
 
 ```sh
-./fzf --no-semantic-tree
+fzf --no-semantic-tree
 ```
 
 The [OSC 508 website](https://osc508.github.io) lists more programs, with
