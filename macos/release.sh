@@ -110,3 +110,11 @@ NOTES
 # download leave those out.
 gh release create "$tag" "$out/Ectoplasm-macos.zip" "$out/fzf-osc508-macos.zip" "$out/SHA256SUMS.txt" \
   --repo "$repo" --target "$(git rev-parse HEAD)" --title "Ectoplasm ${tag#v}" --notes-file "$out/notes.md"
+
+# Homebrew installs from this tap, so its casks need the new version too.
+tap=${TAP:-../homebrew-tap}
+for cask in ectoplasm:Ectoplasm-macos fzf-osc508:fzf-osc508-macos; do
+  sum=$(shasum -a 256 "$out/${cask#*:}.zip" | cut -d' ' -f1)
+  sed -i '' -e "s/^  version \".*\"/  version \"${tag#v}\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sum\"/" "$tap/Casks/${cask%%:*}.rb"
+done
+echo "Now commit and push $tap"

@@ -36,14 +36,17 @@ Known problems:
 - On Windows, you need a graphics driver with OpenGL 4.3. Without one, the
   window may stay empty.
 
-## Downloading
+## Installing
 
-[Download Ectoplasm for macOS](https://github.com/osc508/ectoplasm/releases/latest/download/Ectoplasm-macos.zip),
-open the zip and move Ectoplasm to your Applications folder. It needs macOS 13 or
-later, and runs on Apple silicon and Intel.
+On macOS, with [Homebrew](https://brew.sh):
 
-The [releases page](https://github.com/osc508/ectoplasm/releases) also has a
-version of fzf that supports OSC 508, to try in it.
+```sh
+brew install --cask osc508/tap/ectoplasm osc508/tap/fzf-osc508
+```
+
+`fzf-osc508` is a version of fzf that supports OSC 508, to try in it. The
+[Ectoplasm page](https://osc508.github.io/ectoplasm/) has downloads and
+instructions for people without Homebrew.
 
 ## Building
 
@@ -68,8 +71,21 @@ The app is signed for use on your own Mac only.
 
 ### Linux
 
-Install [the packages Ghostty needs](https://ghostty.org/docs/install/build),
-then run this in the `ectoplasm` folder:
+Install these packages:
+
+- Ubuntu 26.10 or later, and Debian testing: `git libgtk-4-dev
+  libgtk4-layer-shell-dev libadwaita-1-dev blueprint-compiler gettext
+  libxml2-utils`
+- Fedora: `git gtk4-devel gtk4-layer-shell-devel libadwaita-devel
+  libglvnd-devel blueprint-compiler gettext`
+- Arch Linux: `git gtk4 gtk4-layer-shell libadwaita blueprint-compiler gettext
+  pkgconf`
+
+blueprint-compiler has to be 0.20 or later. The one in Ubuntu 26.04 is older,
+and the [Ectoplasm page](https://osc508.github.io/ectoplasm/#linux) says how to
+get a newer one there.
+
+Then run this in the `ectoplasm` folder:
 
 ```sh
 zig build -Doptimize=ReleaseFast
@@ -90,8 +106,8 @@ The app is `zig-out\bin\ectoplasm.exe`. Keep the `share` folder beside `bin`.
 ## Trying it out
 
 The released versions of most programs don't support OSC 508, so you need one
-that does. Our fork of fzf is a good first one. On macOS, you can get it from the
-[releases page](https://github.com/osc508/ectoplasm/releases). Otherwise it takes
+that does. Our fork of fzf is a good first one. On macOS, Homebrew installs it as
+`fzf-osc508`, as above. Otherwise it takes
 [Go](https://go.dev/dl/) to build, and our Go library has to be in the folder
 next to it. Run this outside the `ectoplasm` folder:
 
