@@ -153,6 +153,7 @@ pub const Inband = struct {
         if (!session.enabled) return;
         const params = Sequence.Params.parse(seq.params) orelse return;
         if (!session.key.matches(params.key)) return;
+        session.heard = true;
 
         const message = try self.assemble(seq, params, now) orelse {
             if (self.partial) |p| if (p.params.full) session.arriving(now);

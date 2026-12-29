@@ -25,6 +25,12 @@ pub const max_message_bytes = 1024 * 1024;
 const demand_retry_ms = 2 * std.time.ms_per_s;
 const max_demand_retry_ms = 60 * std.time.ms_per_s;
 
+/// How many times to ask again in a session that nothing has answered with
+/// its key. A printed file can set the mode too, and then what we send ends
+/// up as typing in the shell. A program that missed the first demand still
+/// gets these.
+const unheard_retries = 2;
+
 /// How long to leave a program that sent a bad full update before asking
 /// for another, and how many times to do so in one session. It would most
 /// likely build the same tree again, so asking at once would loop forever.
@@ -287,6 +293,10 @@ pub const Session = struct {
     generation: u64 = 0,
     waiting: ?Waiting = null,
     bad_trees: usize = 0,
+    /// Whether anything with the key has arrived, so there is a program.
+    heard: bool = false,
+    /// How often a demand was repeated before that.
+    unheard_tries: usize = 0,
     replies: std.ArrayList(Reply) = .empty,
     announcements: std.ArrayList(Announcement) = .empty,
     /// When the current second of announcements began, and how many have
@@ -335,6 +345,8 @@ pub const Session = struct {
         self.setTree(null);
         self.waiting = null;
         self.bad_trees = 0;
+        self.heard = false;
+        self.unheard_tries = 0;
         self.clearReplies();
         self.clearAnnouncements();
     }
@@ -368,6 +380,10 @@ pub const Session = struct {
     pub fn poll(self: *Session, now: u64) Allocator.Error!void {
         const waiting = self.waiting orelse return;
         if (now < waiting.retry_at orelse return) return;
+        if (!self.heard) {
+            if (self.unheard_tries == unheard_retries) return;
+            self.unheard_tries += 1;
+        }
         try self.demand(@min(waiting.delay * 2, max_demand_retry_ms), now, waiting.resync);
     }
 
@@ -381,6 +397,7 @@ pub const Session = struct {
 
     pub fn receive(self: *Session, message: Message, now: u64) Allocator.Error!void {
         if (!self.enabled) return;
+        self.heard = true;
         switch (message) {
             .update => |v| try self.update(v.json, v.full, now),
             .clear => {
@@ -632,6 +649,32 @@ test "a gap asks once, then less and less often" {
     try testReceive(&s, "{\"seq\":2}", 0);
     try expectReplies(&s, "");
     try testing.expectEqual(2, s.tree.?.seq);
+}
+
+test "a session that nothing answers is soon left alone" {
+    var s: Session = .init(testing.allocator, .{});
+    defer s.deinit();
+    try s.setWanted(true, 0);
+    try s.enable(.for_tests, 0);
+    s.clearReplies();
+
+    var asked: std.ArrayList(u64) = .empty;
+    defer asked.deinit(testing.allocator);
+    for (0..200) |second| {
+        try s.poll(second * 1000);
+        if (s.replies.items.len > 0) try asked.append(testing.allocator, second);
+        s.clearReplies();
+    }
+    try testing.expectEqualSlices(u64, &.{ 2, 6 }, asked.items);
+
+    // A program that only starts drawing now still gets through, and is
+    // asked again when something is missing.
+    try testReceive(&s, test_full, 200_000);
+    try testing.expect(s.tree != null);
+    try testReceive(&s, "{\"seq\":9}", 200_000);
+    s.clearReplies();
+    try s.poll(202_000);
+    try expectReplies(&s, "\x1b[?508;2;1y");
 }
 
 test "a bad full update does not loop" {
