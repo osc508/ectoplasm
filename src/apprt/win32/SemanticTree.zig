@@ -1,6 +1,6 @@
 //! What UI Automation clients see of the tree that a program describes its
-//! interface with (OSC 508, https://osc508.github.io/spec/): the nodes as
-//! elements, which one has the focus, and what to tell clients when a new
+//! interface with (OSC 508, https://osc508.github.io/specification/): the nodes
+//! as elements, which one has the focus, and what to tell clients when a new
 //! tree comes. Accessibility.zig owns this and its lock, and the COM objects
 //! of the nodes are in accessibility.cpp.
 //!

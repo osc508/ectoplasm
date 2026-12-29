@@ -51,8 +51,8 @@ brew install --cask osc508/tap/ectoplasm osc508/tap/fzf
 
 This also installs a version of fzf that supports OSC 508, to try in it. If you
 already have fzf from Homebrew, run `brew unlink fzf` first. The
-[Ectoplasm page](https://osc508.github.io/ectoplasm/) has downloads and
-instructions for people without Homebrew.
+[Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/) has downloads
+and instructions for people without Homebrew.
 
 ## Building
 
@@ -88,8 +88,8 @@ Install these packages:
   pkgconf`
 
 blueprint-compiler has to be 0.20 or later. The one in Ubuntu 26.04 is older,
-and the [Ectoplasm page](https://osc508.github.io/ectoplasm/#linux) says how to
-get a newer one there.
+and the [Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/#linux)
+says how to get a newer one there.
 
 Then run this in the `ectoplasm` folder:
 

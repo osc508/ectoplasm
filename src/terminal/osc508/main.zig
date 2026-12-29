@@ -2,7 +2,7 @@
 //! terminal as a tree of controls, for assistive technology, agents and
 //! tests.
 //!
-//! Specification: https://osc508.github.io/spec/. Section numbers in
+//! Specification: https://osc508.github.io/specification/. Section numbers in
 //! comments refer to draft 0.3.25.
 
 const inband = @import("inband.zig");
