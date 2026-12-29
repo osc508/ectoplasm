@@ -43,16 +43,22 @@ Known problems:
 
 ## Installing
 
-On macOS, with [Homebrew](https://brew.sh):
+On macOS, with [Homebrew](https://brew.sh), first take fzf out of the way if you
+already have it from there:
+
+```sh
+brew unlink fzf
+```
+
+Then install Ectoplasm, and a version of fzf that supports OSC 508, to try in
+it:
 
 ```sh
 brew install --cask osc508/tap/ectoplasm osc508/tap/fzf
 ```
 
-This also installs a version of fzf that supports OSC 508, to try in it. If you
-already have fzf from Homebrew, run `brew unlink fzf` first. The
-[Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/) has downloads
-and instructions for people without Homebrew.
+The [Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/) has
+downloads and instructions for people without Homebrew.
 
 ## Building
 
@@ -116,11 +122,10 @@ that does. Our fork of fzf is a good first one. On macOS, Homebrew installs it a
 `fzf`, as above. The [fzf page](https://osc508.github.io/downloads/fzf/) has
 downloads for macOS, Linux and Windows.
 
-To build it yourself, you need [Go](https://go.dev/dl/), and our Go library has
-to be in the folder next to it. Run this outside the `ectoplasm` folder:
+To build it yourself, you need [Go](https://go.dev/dl/). Run this outside the
+`ectoplasm` folder:
 
 ```sh
-git clone https://github.com/osc508/go
 git clone -b osc508 https://github.com/osc508/fzf
 cd fzf
 go build
