@@ -52,6 +52,13 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     override func accessibilitySubrole() -> NSAccessibility.Subrole? { node.platformRole.1 }
     override func accessibilityChildren() -> [Any]? { elements }
     override func accessibilityVisibleChildren() -> [Any]? { elements }
+    /// Otherwise VoiceOver goes by where they are on the screen, and what's
+    /// scrolled out of view has no place there, so it reads that somewhere in
+    /// between.
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+        // AppKit's class has what this protocol asks for, but doesn't say so.
+        elements.map { unsafeBitCast($0, to: (any NSAccessibilityElementProtocol).self) }
+    }
     override func accessibilityWindow() -> Any? { presenter?.view?.window }
     override func accessibilityTopLevelUIElement() -> Any? { presenter?.view?.window }
     override func accessibilityFrame() -> NSRect { presenter?.frame(of: node) ?? .zero }

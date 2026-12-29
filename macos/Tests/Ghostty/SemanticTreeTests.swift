@@ -712,6 +712,15 @@ struct SemanticTreeTests {
         #expect(presenter.root?.accessibilityChildren() as? [SemanticTreeElement] == [try element(3)])
     }
 
+    @Test func whatIsScrolledOutOfViewKeepsItsPlaceInTheReadingOrder() throws {
+        try show([
+            node(1, "group", ["children": [2, 3, 4]]), node(2, "text", ["label": "a"]),
+            node(3, "text", ["label": "b", "bounds": [0, 0, 10, 1]]), node(4, "text", ["label": "c"]),
+        ])
+        #expect(presenter.root?.accessibilityChildrenInNavigationOrder() as? [SemanticTreeElement]
+            == [try element(2), try element(3), try element(4)])
+    }
+
     @Test func nothingInAHiddenNodeIsPresented() throws {
         let nodes = { (hidden: Bool, count: String) in
             [self.node(1, "group", ["children": [2, 5]]), self.node(2, "group", ["children": [3, 4], "hidden": hidden]),
