@@ -146,19 +146,15 @@ A file for [guiding coding agents](https://agents.md/).
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic
   version; CI builds published releases from the tag by itself.
-- For a release, follow "Releases" in `DEVELOPMENT.md`. The Windows Promote
-  workflow, run on `main`, updates `CHANGELOG.md` and the version fields in
-  `dist/windows/ghostty.rc`, commits, pushes the annotated `win-vX.Y.Z` tag
-  and starts the Windows Release workflow, which tests the tag and publishes
-  the GitHub release, or leaves a draft when asked to. Starting a release is a maintainer operation; keep
-  `## Unreleased` in `CHANGELOG.md` current so that it can be cut at any time.
+- Ectoplasm has no release workflow. Its releases are made by hand, and
+  starting one is a maintainer operation. Keep `## Unreleased` in
+  `CHANGELOG.md` current so that a release can be cut at any time.
 - Every push to `main` that passes Windows CI and changes more than
   documentation, tests, images or the project site is published as the
   rolling `tip` pre-release. Do not move the `tip` tag or edit that release
   by hand.
-- A change that touches only `site/` or `.github/workflows/site.yml` does
-  not run Windows CI. After changing the site, run `npm run build` and
-  `npm run check` in `site/`.
+- A change that touches only `site/` does not run Windows CI. After changing
+  the site, run `npm run build` and `npm run check` in `site/`.
 
 ### Win32 Implementation Notes
 

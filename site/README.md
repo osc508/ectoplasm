@@ -74,6 +74,8 @@ before describing an action.
 
 ## Deployment
 
+Ectoplasm doesn't deploy this site and has removed the workflow described here.
+
 `.github/workflows/site.yml` builds and checks the site on every pull request
 and push that touches `site/`, `CHANGELOG.md` or the screenshot. It deploys
 only when the repository variable `SITE_DEPLOY` is `true`:

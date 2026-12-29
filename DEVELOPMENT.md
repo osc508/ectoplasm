@@ -276,6 +276,10 @@ desktop and sends no input.
 
 ## Releases
 
+This section describes GhostWin's releases. Ectoplasm has removed the Site,
+Windows Listings, Windows Promote and Windows Release workflows that it
+mentions. Windows CI is the only workflow here.
+
 CI builds every release and publishes tip builds. A stable release starts
 with one run of the Windows Promote workflow, which a maintainer starts; a
 tag pushed by hand also works and stops at a draft for a maintainer to
