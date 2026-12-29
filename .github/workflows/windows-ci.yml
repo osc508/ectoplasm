@@ -284,7 +284,8 @@ jobs:
       # A release tag gives the build its version, as it does locally. A
       # build of main is a tip build: X.Y.(Z+1)-tip.N+commit, from the last
       # win-v tag and the commits since. Anything else keeps its development
-      # version and is packaged as `dev`.
+      # version and is packaged as `dev`, and so does main until it has a
+      # win-v tag to count from.
       - name: Choose version
         id: version
         shell: pwsh
@@ -297,7 +298,7 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/win-v*') {
             $expected = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
             $asset = $expected
-          } elseif ($env:GITHUB_REF -eq 'refs/heads/main') {
+          } elseif ($env:GITHUB_REF -eq 'refs/heads/main' -and (git tag --list 'win-v[0-9]*' --merged HEAD)) {
             $describe = git describe --tags --long --abbrev=9 --match 'win-v[0-9]*'
             if ($LASTEXITCODE -ne 0) { throw 'git describe found no win-v tag.' }
             $expected = Get-TipVersion $describe
