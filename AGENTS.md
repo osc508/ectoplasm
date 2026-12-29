@@ -147,8 +147,9 @@ A file for [guiding coding agents](https://agents.md/).
   exact release tag so the binary and ZIP obtain the intended semantic
   version; CI builds published releases from the tag by itself.
 - Ectoplasm has no release workflow. Its releases are made by hand, and
-  starting one is a maintainer operation. Keep `## Unreleased` in
-  `CHANGELOG.md` current so that a release can be cut at any time.
+  starting one is a maintainer operation. Add what changes for users to
+  `## Next release` at the top of `CHANGELOG.md`, and make that section if it
+  isn't there. `## Unreleased` further down is GhostWin's, so leave it alone.
 - Every push to `main` that passes Windows CI and changes more than
   documentation, tests, images or the project site is published as the
   rolling `tip` pre-release. Do not move the `tip` tag or edit that release

@@ -1,5 +1,43 @@
 # Changelog
 
+What changed in each release of Ectoplasm. The versions are dates. Ectoplasm is
+based on GhostWin, and [GhostWin's own changelog](#ghostwins-changelog) follows
+below.
+
+## v2026.12.29.2 — 2026-12-29
+
+- On macOS, VoiceOver reads long content in the program's order. Before, text
+  that was scrolled out of view was read in the wrong place.
+- Printing a file that switches OSC 508 on no longer makes Ectoplasm keep typing
+  `508;2y` at the shell prompt. It stops after a few tries.
+
+## v2026.12.29.1 — 2026-12-29
+
+- **Security:** text printed in the terminal, such as a file shown with `cat`,
+  could give a screen reader a false description of the screen. Each session now
+  has a random key, and messages without it are ignored. Programs have to send
+  the key, as draft 0.3.25 of the specification says. Ones that don't are read
+  as plain text.
+- A program can no longer make the terminal unresponsive by listing the same
+  related elements a very large number of times.
+
+## v2026.12.29 — 2026-12-29
+
+- Programs can use the field names of draft 0.3.22 of the specification:
+  `secret`, `active_descendant` and `selection`. The old names still work.
+- On macOS, VoiceOver says a new suggestion after the letter you typed, instead
+  of being cut off by it. If you type fast, it waits for a pause.
+
+## v2026.12.27 — 2026-12-28
+
+- First release, with a download for macOS. Screen readers can read the
+  interface of a program that describes it with OSC 508: its lists, buttons,
+  text fields and dialogs instead of the text on the screen. The Linux and
+  Windows apps do this too, but have to be built from source.
+- In the Windows app, NVDA echoes typing in the text fields of these programs.
+
+# GhostWin's changelog
+
 All notable changes to GhostWin, the unofficial Windows port of Ghostty that
 was called Ghostty for Windows up to version 1.4.0. Each release line
 includes the underlying upstream commit when known.
@@ -22,12 +60,6 @@ includes the underlying upstream commit when known.
   it was typed in.
 - The installer registers GhostWin with Windows as an application, so the Run
   dialog starts `ghostwin.exe` directly, also without the `PATH` entry.
-
-### Accessibility
-
-- Screen readers can read the interface of a program that describes it with
-  OSC 508: its lists, buttons, text fields and dialogs instead of the text on
-  the screen. NVDA also echoes typing in the text fields of these programs.
 
 ### Splits
 
@@ -315,7 +347,7 @@ Ghostty for Windows 1.4.0 ships as a portable x64 ZIP. It is based on
 upstream Ghostty `v1.4.0` (`83fb95624`) and includes 456 subsequent
 upstream commits through `167acf0c4`. The Windows release adds rich
 clipboard support, live pane dragging, the native inspector and
-PowerShell SSH integration. [Windows verification](ROADMAP.md#candidate-verification)
+PowerShell SSH integration. [Windows verification](https://github.com/shiweis/ghostwin/blob/main/ROADMAP.md#candidate-verification)
 
 ### Upstream
 

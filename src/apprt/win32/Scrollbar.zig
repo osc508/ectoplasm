@@ -1,5 +1,6 @@
 //! Themed scrollbar for the Win32 apprt. See
 //! docs/superpowers/specs/2026-04-29-win32-themed-scrollbar-design.md
+//! in GhostWin's repository.
 
 const std = @import("std");
 const builtin = @import("builtin");

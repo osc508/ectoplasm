@@ -1,14 +1,51 @@
-# Developing GhostWin
+# Developing Ectoplasm
+
+Ectoplasm is GhostWin with OSC 508 added, and most of this file is GhostWin's.
+Where it says GhostWin or `ghostwin.exe`, the Windows app here is Ectoplasm and
+`ectoplasm.exe`. [Ectoplasm's own part](#ectoplasm) covers releases and merging
+new versions of GhostWin.
 
 How to build, test, package and maintain the native Windows port of
 [Ghostty](https://github.com/ghostty-org/ghostty). For installing and using
 the terminal, see the [README](README.md).
 
+- [Ectoplasm](#ectoplasm)
 - [Naming](#naming)
 - [Building](#building)
 - [Architecture](#architecture)
 - [Testing](#testing)
 - [Syncing with upstream](#syncing-with-upstream)
+
+## Ectoplasm
+
+### Making a release
+
+Releases are made by hand on a Mac with `macos/release.sh`, which explains its
+options at the top. The version is the date. Before a release, add what changed
+for users to the top of [CHANGELOG.md](CHANGELOG.md), above GhostWin's part.
+
+### Merging GhostWin
+
+Ectoplasm has removed some of GhostWin's files: its roadmap, planning documents
+and release workflows, and Ghostty's vouching list and discussion forms. When
+GhostWin has changed one of them, the merge stops with a "modify/delete"
+conflict. New planning documents come back without a conflict. The `git rm`
+command below removes them all again:
+
+```bash
+git remote add ghostwin https://github.com/shiweis/ghostwin.git # only once
+git fetch --no-tags ghostwin
+git merge --no-commit ghostwin/main
+git rm -rf --ignore-unmatch ROADMAP.md docs/superpowers .superpowers \
+    .github/VOUCHED.td .github/DISCUSSION_TEMPLATE \
+    .github/issue-unvouched-message .github/workflows/site.yml \
+    .github/workflows/windows-listings.yml \
+    .github/workflows/windows-promote.yml \
+    .github/workflows/windows-release.yml
+```
+
+Any conflicts that are left need a decision. In `CHANGELOG.md`, keep GhostWin's
+changes in GhostWin's part.
 
 ## Naming
 
