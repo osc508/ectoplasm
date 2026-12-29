@@ -26,8 +26,13 @@ yourself. It's based on development versions of Ghostty and GhostWin, and it
 doesn't update itself.
 
 Automated checks of what each app tells screen readers pass on all three
-systems. The Mac app has also been tried with VoiceOver. Nobody has listened to
-the Linux and Windows apps yet, so expect rough edges there.
+systems. The Mac app has also been tried with VoiceOver.
+
+An early build of the Windows app had a short check with NVDA, by reading a log
+of its speech and not by listening. It read a dialog, and the search field and
+results in fzf, but said nothing for one press of an arrow key. The Windows app
+hasn't been tried with Narrator or JAWS, and the Linux app hasn't been tried
+with Orca, so expect rough edges on both.
 
 Known problems:
 
