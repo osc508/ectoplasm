@@ -13,7 +13,8 @@
 # the Mac, so run this where somebody can answer it.
 #
 # IDENTITY and PROFILE are the signing identity and the notarytool profile.
-# TAP is a checkout of github.com/osc508/homebrew-tap.
+# TAP is a checkout of github.com/osc508/homebrew-tap. CHECK is the command that
+# opens the app to see that it runs, if macos/check-app.sh has to be wrapped.
 set -eu
 cd "${0:a:h}/.."
 
@@ -77,6 +78,9 @@ if [[ $mode != --test ]]; then
   spctl --assess --type execute -vv "$app"
   pack
 fi
+# A signature can be valid on an app that crashes when it's opened, so nothing
+# goes further before this has been seen to run. A window opens for ten seconds.
+${CHECK:-macos/check-app.sh} "$app"
 (cd "$out" && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
 echo "Made $out"
 [[ $mode == --publish ]] || exit 0

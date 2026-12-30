@@ -25,8 +25,9 @@ of [CHANGELOG.md](CHANGELOG.md), above GhostWin's part. That text becomes the
 release's description.
 
 - **For every system:** run `macos/release.sh --publish` on a Mac. It explains
-  its options at the top. It signs the Mac download, puts it on GitHub as a
-  draft, and starts the Release workflow.
+  its options at the top. It signs the Mac download, opens it for ten seconds to
+  check that it runs, puts it on GitHub as a draft, and starts the Release
+  workflow.
 - **For Windows and Linux only:** run the Release workflow from the Actions tab.
   It adds the Mac download of the release before, unchanged.
 
