@@ -33,6 +33,7 @@ glad.zip
 
 vgcore.*
 
+dist/linux/out/
 dist/windows/ghostty-windows-x64-*.zip
 dist/windows/*-setup.exe
 dist/windows/ghostwin-x64-*.zip
