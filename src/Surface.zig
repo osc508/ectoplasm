@@ -7411,18 +7411,28 @@ pub fn semanticTreeSnapshot(self: *Surface, arena: Allocator) !?SemanticTreeSnap
     };
 }
 
-/// Whether the program has an OSC 508 tree, and whether that stands in for
-/// what is on the screen. It's awaited while a program that is starting may be
-/// about to send one (see `semanticTreeTextHold`).
-pub fn semanticTreeState(self: *Surface) enum { none, awaited, replace, supplement } {
+/// What assistive technologies should hear about changes to the text on the
+/// screen.
+pub const SemanticTreeText = union(enum) {
+    /// All of them.
+    told,
+    /// None, because the program has an OSC 508 tree that stands in for it.
+    replaced,
+    /// None yet, because a program that is starting may be about to describe
+    /// its interface. This is for how many more milliseconds.
+    held: u64,
+};
+
+pub fn semanticTreeText(self: *Surface) SemanticTreeText {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     const endpoint = &self.io.terminal_stream.handler.semantic_tree;
-    const tree = if (endpoint.session.tree) |*v| v else return if (endpoint.textHold(termio.StreamHandler.semanticTreeNow()) > 0) .awaited else .none;
-    return switch (tree.presentation) {
-        .replace => .replace,
-        .supplement => .supplement,
+    if (endpoint.session.tree) |*tree| return switch (tree.presentation) {
+        .replace => .replaced,
+        .supplement => .told,
     };
+    const ms = endpoint.textHold(termio.StreamHandler.semanticTreeNow());
+    return if (ms > 0) .{ .held = ms } else .told;
 }
 
 /// Whether the program describes its interface now.
