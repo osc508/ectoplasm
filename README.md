@@ -21,8 +21,8 @@ problems here](https://github.com/osc508/ectoplasm/issues) and not to them.
 
 ## Status
 
-There's a download for macOS. On Linux and Windows, you have to build Ectoplasm
-yourself. It's based on development versions of Ghostty and GhostWin, and it
+There are [downloads for macOS, Windows and Linux](https://osc508.github.io/downloads/ectoplasm/).
+Ectoplasm is based on development versions of Ghostty and GhostWin, and it
 doesn't update itself.
 
 Automated checks of what each app tells screen readers pass on all three
@@ -57,8 +57,23 @@ it:
 brew install --cask osc508/tap/ectoplasm osc508/tap/fzf
 ```
 
-The [Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/) has
-downloads and instructions for people without Homebrew.
+On Windows, with [Scoop](https://scoop.sh):
+
+```sh
+scoop bucket add osc508 https://github.com/osc508/homebrew-tap
+scoop install osc508/ectoplasm osc508/fzf
+```
+
+On Ubuntu 25.10 or later, and Debian 13 or later:
+
+```sh
+curl -LO https://github.com/osc508/ectoplasm/releases/latest/download/Ectoplasm-linux-amd64.deb
+sudo apt install ./Ectoplasm-linux-amd64.deb
+```
+
+The [Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/) has the other
+downloads, for people without Homebrew or Scoop and for other Linux distributions
+and processors.
 
 ## Building
 
@@ -93,9 +108,19 @@ Install these packages:
 - Arch Linux: `git gtk4 gtk4-layer-shell libadwaita blueprint-compiler gettext
   pkgconf`
 
-blueprint-compiler has to be 0.20 or later. The one in Ubuntu 26.04 is older,
-and the [Ectoplasm page](https://osc508.github.io/downloads/ectoplasm/#linux)
-says how to get a newer one there.
+blueprint-compiler has to be 0.20 or later. The one in Ubuntu 26.04 is older, so
+build that yourself first:
+
+```sh
+sudo apt install git libgtk-4-dev libgtk4-layer-shell-dev libadwaita-1-dev meson python3-gi gettext libxml2-utils
+git clone --branch v0.22.2 https://gitlab.gnome.org/GNOME/blueprint-compiler
+cd blueprint-compiler
+meson setup build --prefix="$HOME/.local"
+meson install -C build
+cd ..
+export PATH="$HOME/.local/bin:$PATH"
+export PYTHONPATH="$HOME/.local/lib/python3/dist-packages"
+```
 
 Then run this in the `ectoplasm` folder:
 

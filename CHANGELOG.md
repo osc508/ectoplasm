@@ -4,6 +4,28 @@ What changed in each release of Ectoplasm. The versions are dates. Ectoplasm is
 based on GhostWin, and [GhostWin's own changelog](#ghostwins-changelog) follows
 below.
 
+## v2026.12.30 — 2026-12-30
+
+- There are downloads for Windows and Linux now, so you no longer have to build
+  Ectoplasm yourself there. The Windows one is for Windows 10 and 11. The Linux
+  one is a package for Ubuntu 25.10 and Debian 13 or later, and an archive for
+  other distributions.
+- On Windows, JAWS reads a program's interface when Ectoplasm has just opened.
+  Before, it could stay silent.
+- On Linux, Orca says the column or row header that changed when you move to
+  another table cell.
+- On macOS, VoiceOver follows the caret in text fields. The first press of an
+  arrow key after typing can still be silent.
+- On macOS, VoiceOver says which item of its folder a tree row is, and says when
+  a row inside another row opens or closes.
+- On macOS, table cells have their column and row headers, and VoiceOver says
+  the header that changed when you move to another cell.
+- On macOS, VoiceOver's outline goes around the current table row instead of
+  another row or the whole terminal.
+- On macOS, VoiceOver says when a button opens or closes something.
+- On macOS, VoiceOver says whether a menu item is checked, and no longer cuts
+  off a status when the focus moves.
+
 ## v2026.12.29.2 — 2026-12-29
 
 - On macOS, VoiceOver reads long content in the program's order. Before, text
