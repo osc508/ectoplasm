@@ -15,6 +15,8 @@
 # IDENTITY and PROFILE are the signing identity and the notarytool profile.
 # TAP is a checkout of github.com/osc508/homebrew-tap. CHECK is the command that
 # opens the app to see that it runs, if macos/check-app.sh has to be wrapped.
+# BUILT is an app that macos/ectoplasm.sh made before, such as the one that was
+# tested. It's signed instead of a new build, if no code has changed since.
 set -eu
 cd "${0:a:h}/.."
 
@@ -40,10 +42,20 @@ while [[ $mode != --test && -n $(git ls-remote --tags origin "refs/tags/$tag") ]
 done
 echo "Making $tag"
 
-APP_VERSION=${tag#v} macos/ectoplasm.sh
+if [[ -n ${BUILT:-} ]]; then
+  built=${BUILT:a}
+  [[ $built != "$out"/* ]] || { echo "$out is emptied first, so BUILT has to be somewhere else" >&2; exit 1; }
+  info() { /usr/libexec/PlistBuddy -c "Print :$1" "$built/Contents/Info.plist"; }
+  [[ $(info CFBundleShortVersionString) == "${tag#v}" ]] || { echo "$built isn't ${tag#v}" >&2; exit 1; }
+  git diff --quiet "$(info GhosttyCommit)" HEAD -- . ':!*.md' ':!macos/release.sh' ':!macos/check-app.sh' ||
+    { echo "the code has changed since $built was made" >&2; exit 1; }
+else
+  APP_VERSION=${tag#v} macos/ectoplasm.sh
+  built=macos/build/Ectoplasm.app
+fi
 rm -rf "$out"
 mkdir -p "$out"
-cp -cR macos/build/Ectoplasm.app "$app"
+cp -cR "$built" "$app"
 
 if [[ $mode == --test ]]; then
   sign=(codesign --force --options runtime --sign -)
