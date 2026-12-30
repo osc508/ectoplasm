@@ -1260,6 +1260,7 @@ extension Ghostty {
             case GHOSTTY_TARGET_SURFACE:
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
+                surfaceView.semanticTree.cellsChanged()
                 NotificationCenter.default.post(
                     name: .ghosttyAccessibilityDidChange,
                     object: surfaceView
