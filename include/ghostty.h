@@ -1237,6 +1237,7 @@ GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_set_semantic_tree_wanted(ghostty_surface_t, bool);
 GHOSTTY_API ghostty_string_s ghostty_surface_semantic_tree(ghostty_surface_t);
 GHOSTTY_API uint64_t ghostty_surface_semantic_tree_text_hold(ghostty_surface_t);
+GHOSTTY_API ghostty_string_s ghostty_surface_semantic_tree_text(ghostty_surface_t, uint32_t);
 GHOSTTY_API ghostty_string_s ghostty_surface_semantic_tree_announcements(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_semantic_tree_action(ghostty_surface_t,
                                                       uint32_t,

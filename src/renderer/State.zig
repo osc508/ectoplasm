@@ -33,7 +33,7 @@ preedit: ?Preedit = null,
 /// need about the mouse.
 mouse: Mouse = .{},
 
-/// True once an accessibility client has read the text of this surface.
+/// True once an accessibility client has read text of this surface.
 /// While set, the renderer tells the surface about frames that changed the
 /// screen or the cursor. It is never cleared, since the apprts are not told
 /// when clients go away.

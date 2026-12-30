@@ -478,10 +478,10 @@ fn takeChanges(self: *Accessibility) Error!Changes {
     try self.refresh();
     // After the refresh, so that a program which asked before it drew is not
     // read out.
-    return self.changesOf(if (self.core) |core| core.semanticTreeText() else .told);
+    return self.changesOf(if (self.core) |core| core.semanticTreeTextChanges() else .told);
 }
 
-fn changesOf(self: *Accessibility, text: CoreSurface.SemanticTreeText) Error!Changes {
+fn changesOf(self: *Accessibility, text: CoreSurface.SemanticTreeTextChanges) Error!Changes {
     // Programs draw before they send their first tree, so without this a
     // client would start on the text. What it misses is one change later on,
     // if no tree comes.

@@ -307,8 +307,9 @@ pub const Action = union(Key) {
     selection_changed,
 
     /// Called when the text or the cursor that accessibility clients read
-    /// may have changed. Only sent once the apprt has read them with
-    /// `ghostty_surface_read_accessibility_text`; this carries no payload.
+    /// may have changed. Only sent once the apprt has read them, with
+    /// `ghostty_surface_read_accessibility_text` or
+    /// `ghostty_surface_semantic_tree_text`; this carries no payload.
     accessibility_changed,
 
     /// Undo the last action. See the "undo" keybinding for more
