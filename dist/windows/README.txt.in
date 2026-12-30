@@ -1,10 +1,14 @@
 Ectoplasm — @VERSION@
-An unofficial Windows port of Ghostty. Not affiliated with the Ghostty project.
-https://github.com/osc508/ectoplasm
+A terminal that lets programs describe their interface to screen readers with
+OSC 508. It's an experimental version of GhostWin, a Windows port of Ghostty,
+and it isn't affiliated with either project. Please report problems to us:
+https://github.com/osc508/ectoplasm/issues
+
+How to install and use it: https://osc508.github.io/downloads/ectoplasm/
 
 QUICK START
   1. Run ectoplasm.exe
-  2. Config file: %LOCALAPPDATA%\ghostty\config.ghostty
+  2. Config file: %LOCALAPPDATA%\ectoplasm\config.ghostty
      (the legacy filename "config" is also supported)
   Keep ectoplasm.com, conpty.dll and OpenConsole.exe beside ectoplasm.exe.
 

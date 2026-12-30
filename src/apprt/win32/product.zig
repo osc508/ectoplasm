@@ -24,8 +24,8 @@ pub const exe_name = "ectoplasm";
 /// The GitHub repository that publishes releases, as `owner/name`.
 pub const repository = "osc508/ectoplasm";
 
-/// Whether that repository has releases to update from. It has none yet, and
-/// GhostWin's would replace this app with one that lacks OSC 508.
+/// Whether the app looks for updates in that repository. Its releases don't
+/// have the `update.json` that the updater reads, so for now it doesn't.
 pub const has_updates = false;
 
 /// `AppGuid` in `dist/windows/installer/ectoplasm.iss`, which names the
