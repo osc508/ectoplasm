@@ -146,8 +146,9 @@ A file for [guiding coding agents](https://agents.md/).
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic
   version; CI builds published releases from the tag by itself.
-- Ectoplasm has no release workflow. Its releases are made by hand, and
-  starting one is a maintainer operation. Add what changes for users to
+- Ectoplasm's releases are made with `macos/release.sh` and the Release
+  workflow; see "Making a release" in `DEVELOPMENT.md`. Starting one is a
+  maintainer operation. Add what changes for users to
   `## Next release` at the top of `CHANGELOG.md`, and make that section if it
   isn't there. `## Unreleased` further down is GhostWin's, so leave it alone.
 - Every push to `main` that passes Windows CI and changes more than

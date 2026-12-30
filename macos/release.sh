@@ -6,7 +6,8 @@
 #
 # Usage: macos/release.sh [--test | --publish]
 #   --test     sign for this Mac only, and don't send anything to Apple
-#   --publish  afterwards, put it on GitHub as a release
+#   --publish  afterwards, put it on GitHub, where the Release workflow adds the
+#              Windows and Linux downloads and publishes them together
 #
 # Without --publish nothing is published. Signing opens a password prompt on
 # the Mac, so run this where somebody can answer it.
@@ -80,23 +81,19 @@ fi
 echo "Made $out"
 [[ $mode == --publish ]] || exit 0
 
-cat > "$out/notes.md" <<NOTES
-An experimental build for trying OSC 508 with your own screen reader. It needs
-macOS 13 or later, and runs on Apple silicon and Intel.
-
-\`Ectoplasm-macos.zip\` is the terminal. To have something to try in it, get our
-[version of fzf](https://osc508.github.io/downloads/fzf/) that supports OSC 508.
-
-It doesn't update itself. The [README](https://github.com/$repo#readme) lists
-the known problems.
-NOTES
-# It isn't marked as a pre-release, because GitHub's links to the latest
-# download leave those out.
-gh release create "$tag" "$out/Ectoplasm-macos.zip" "$out/SHA256SUMS.txt" \
-  --repo "$repo" --target "$(git rev-parse HEAD)" --title "Ectoplasm ${tag#v}" --notes-file "$out/notes.md"
+# It stays a draft until the Release workflow has added the Windows and Linux
+# downloads. The website links to the files of the latest release, so that one
+# needs the files for every system.
+version=${tag#v}
+awk -v heading="## $tag " 'index($0, heading) == 1 { on = 1; next } /^#+ / && on { exit } on' CHANGELOG.md > "$out/notes.md"
+grep -q '[^[:space:]]' "$out/notes.md" || { echo "CHANGELOG.md has nothing about $tag" >&2; exit 1; }
+printf '\nHow to install and use it: https://osc508.github.io/downloads/ectoplasm/\n' >> "$out/notes.md"
+gh release create "$tag" "$out/Ectoplasm-macos.zip" --draft \
+  --repo "$repo" --target "$(git rev-parse HEAD)" --title "Ectoplasm $version" --notes-file "$out/notes.md"
+gh workflow run release.yml --repo "$repo" --ref main -f version="$version" -f publish=true
 
 # Homebrew installs from this tap, so its cask needs the new version too.
 tap=${TAP:-../homebrew-tap}
 sum=$(shasum -a 256 "$out/Ectoplasm-macos.zip" | cut -d' ' -f1)
 sed -i '' -e "s/^  version \".*\"/  version \"${tag#v}\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sum\"/" "$tap/Casks/ectoplasm.rb"
-echo "Now commit and push $tap"
+echo "When the workflow is done, run scripts/ectoplasm.sh $version in $tap, then commit and push it"

@@ -20,9 +20,24 @@ the terminal, see the [README](README.md).
 
 ### Making a release
 
-Releases are made by hand on a Mac with `macos/release.sh`, which explains its
-options at the top. The version is the date. Before a release, add what changed
-for users to the top of [CHANGELOG.md](CHANGELOG.md), above GhostWin's part.
+The version is the date. Before a release, add what changed for users to the top
+of [CHANGELOG.md](CHANGELOG.md), above GhostWin's part. That text becomes the
+release's description.
+
+- **For every system:** run `macos/release.sh --publish` on a Mac. It explains
+  its options at the top. It signs the Mac download, puts it on GitHub as a
+  draft, and starts the Release workflow.
+- **For Windows and Linux only:** run the Release workflow from the Actions tab.
+  It adds the Mac download of the release before, unchanged.
+
+The [Release workflow](.github/workflows/release.yml) builds the Windows and
+Linux downloads on GitHub and publishes the release. Without "publish" it only
+builds them, so that people can try them. The Linux ones are built on Debian
+13, and run there and on newer systems. `dist/linux/package.sh` makes the
+same files on your own computer.
+
+Afterwards, update the Homebrew and Scoop packages with `scripts/ectoplasm.sh` in
+[homebrew-tap](https://github.com/osc508/homebrew-tap).
 
 ### Merging GhostWin
 
