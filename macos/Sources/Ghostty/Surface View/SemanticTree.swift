@@ -1719,7 +1719,8 @@ class SemanticTreePresenter {
         } else if isTyping {
             quiet.until = max(quiet.until, time + SemanticRenames.pause + 0.05)
         } else if ticked || hasNewItem {
-            quiet.until = max(quiet.until, time + SemanticRenames.delay)
+            // An alert would cut "checked" off too, so it waits as after a focus change.
+            quiet = (max(quiet.until, time + SemanticRenames.delay), true)
         }
         guard !held.isEmpty || !requests.isEmpty || !opening.isEmpty || problem != nil,
               arrived || isTyping || changed || !requests.isEmpty || !opening.isEmpty || problem != nil
