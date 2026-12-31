@@ -30,6 +30,9 @@ below.
 - On Linux, Orca says the first cell when you move into a table.
 - On Linux, password fields have the role of a password with GTK 4.20 or later,
   so that Orca doesn't say the letters you type there.
+- On Linux, screen readers can click what a program describes, use the program's
+  own actions, set values and move the caret.
+- On Linux, Orca says the right number of items for a list inside another list.
 
 ## v2026.12.30 — 2026-12-30
 
