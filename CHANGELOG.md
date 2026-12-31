@@ -38,8 +38,14 @@ below.
 - On Linux, screen readers can click what a program describes, use the program's
   own actions, set values and move the caret.
 - On Linux, Orca says the right number of items for a list inside another list.
+- On Linux, Orca says both the name and the value of an item, and reads what the
+  arrow keys move to in documents, code and logs.
+- On Linux, Orca says the name of the program before what it describes, and that
+  a button opens something.
 - On macOS and Linux, what a program shows when it starts is no longer announced
   as if it were news, and an alert that comes with a new focus is said after it.
+- When a program announces a lot at once, such as a count up to "Done", the last
+  announcement is no longer lost.
 - Programs can no longer hide an element with `hidden`, which the specification
   has dropped. They leave the element out instead.
 
