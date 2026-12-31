@@ -225,7 +225,7 @@ const View = struct {
     const Entry = struct {
         node: *const Node,
         type: ControlType,
-        /// 0 for a node that is not shown, because the root does not lead to it.
+        /// 0 until it is given one.
         instance: u32 = 0,
         /// 0 for the root.
         parent: u32 = 0,
@@ -566,16 +566,13 @@ fn updateShown(
     const tree = &view.snapshot.tree;
 
     // The focus is the focused node, or the item that a list which keeps the
-    // focus says is current. If it is not shown, it is the nearest node around
-    // it that is.
-    var focus = if (view.get(tree.focus) != null) tree.focus else tree.root;
-    const usable = view.shown(focus);
-    while (!view.shown(focus)) focus = view.nodes.getPtr(focus).?.parent;
+    // focus says is current.
+    var focus = if (view.shown(tree.focus)) tree.focus else tree.root;
     const focused = view.get(focus).?;
-    const active: ?u32 = if (usable) active: {
+    const active: ?u32 = active: {
         const id = focused.active orelse break :active null;
         break :active if (view.shown(id)) id else null;
-    } else null;
+    };
     if (active) |id| if (!isTextField(focused)) {
         focus = id;
     };
@@ -1400,8 +1397,8 @@ fn helpText(tmp: Allocator, view: *const View, node: *const Node) Allocator.Erro
     return node.placeholder orelse "";
 }
 
-/// What nodes that another one refers to say. Many nodes can refer to the same
-/// long texts, so there's a limit to what each copies.
+/// What nodes that another one refers to say. Many nodes can refer to the
+/// same long texts, so there's a limit to what each copies.
 fn textOfAll(tmp: Allocator, view: *const View, ids: []const u32) Allocator.Error![]const u8 {
     var all: std.ArrayList(u8) = .empty;
     for (ids) |id| {
@@ -2113,17 +2110,17 @@ test "semantic tree: an id that is used again is another element" {
     try testing.expectError(error.Closed, t.tree.nodeOf(old));
 }
 
-test "semantic tree: a node can label another one" {
+test "semantic tree: a node can label another" {
     var t: TestTree = .{};
     defer t.deinit();
     try t.expect(
-        \\{"full":true,"seq":1,"root":1,"focus":3,"name":"t","nodes":[
+        \\{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[
         \\{"id":1,"role":"dialog","label":"Settings","children":[2,3]},
         \\{"id":2,"role":"text","value":"Volume"},
         \\{"id":3,"role":"slider","labelled_by":[2],"num":5,"min":0,"max":10,"actions":["increment"]}]}
     , .{},
         \\structure
-        \\3 focus_changed
+        \\1 focus_changed
     );
     try t.expectName(3, "Volume");
     const root = t.ref(1);
