@@ -11,8 +11,8 @@ below.
   the colors from before, set `theme = Ghostty Default Style Dark`.
 - On Windows, screen readers say the column and row headers of a table cell when
   you move to another one.
-- On Windows, switches are called switches, and Narrator says whether a radio
-  button is selected.
+- On Windows, Narrator and JAWS call a switch a switch, and Narrator says whether
+  a radio button is selected.
 - On Windows, JAWS says the number of a spin button when you move to it.
 - On Windows, Narrator reads the text around a link in a paragraph.
 - On Windows, a status is no longer lost when a menu closes or when something
