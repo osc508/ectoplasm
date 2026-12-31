@@ -4,6 +4,33 @@ What changed in each release of Ectoplasm. The versions are dates. Ectoplasm is
 based on GhostWin, and [GhostWin's own changelog](#ghostwins-changelog) follows
 below.
 
+## v2026.12.31 — 2026-12-31
+
+- The default theme is [Darkstar](https://github.com/henrycatalinismith/darkstar)
+  on every system. A theme or color in your own settings still comes first. For
+  the colors from before, set `theme = Ghostty Default Style Dark`.
+- On Windows, screen readers say the column and row headers of a table cell when
+  you move to another one.
+- On Windows, switches are called switches, and Narrator says whether a radio
+  button is selected.
+- On Windows, JAWS says the number of a spin button when you move to it.
+- On Windows, Narrator reads the text around a link in a paragraph.
+- On Windows, a status is no longer lost when a menu closes or when something
+  opens or closes at the same time.
+- On Windows, JAWS and Narrator say more of what something is: a region, log,
+  timer, note or figure. JAWS says it for alerts too.
+- On Windows, text that a program prints just as it starts is said a little later
+  instead of never, if the program doesn't describe its interface after all.
+- On macOS, VoiceOver says when a field has an error and when something is still
+  loading.
+- On macOS, VoiceOver says the number of a slider or spin button instead of a
+  percentage.
+- On macOS, VoiceOver says the name of a field that is named by something else on
+  the screen.
+- On Linux, Orca says the first cell when you move into a table.
+- On Linux, password fields have the role of a password with GTK 4.20 or later,
+  so that Orca doesn't say the letters you type there.
+
 ## v2026.12.30 — 2026-12-30
 
 - There are downloads for Windows and Linux now, so you no longer have to build
