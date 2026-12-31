@@ -27,6 +27,9 @@ below.
   percentage.
 - On macOS, VoiceOver says the name of a field that is named by something else on
   the screen.
+- On macOS, VoiceOver says that a button opens a menu, list or dialog, and that a
+  disabled button is dimmed. Pressing a text field with VoiceOver moves the focus
+  into it.
 - On macOS, VoiceOver can read a shell in a pane of a program that describes its
   interface, such as a multiplexer, and says what's printed there.
 - On Linux, Orca says the first cell when you move into a table.
@@ -35,6 +38,10 @@ below.
 - On Linux, screen readers can click what a program describes, use the program's
   own actions, set values and move the caret.
 - On Linux, Orca says the right number of items for a list inside another list.
+- On macOS and Linux, what a program shows when it starts is no longer announced
+  as if it were news, and an alert that comes with a new focus is said after it.
+- Programs can no longer hide an element with `hidden`, which the specification
+  has dropped. They leave the element out instead.
 
 ## v2026.12.30 — 2026-12-30
 
