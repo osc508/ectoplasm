@@ -594,6 +594,10 @@ language: ?[:0]const u8 = null,
 /// must be specified in this form. In this form, the theme used will be
 /// based on the current desktop environment theme.
 ///
+/// Without a theme, Ectoplasm uses `Darkstar`. Colors that you set yourself
+/// override it, as they do for any theme. For the colors that Ghostty has
+/// without a theme, use `Ghostty Default Style Dark`.
+///
 /// There are some known bugs with light/dark mode theming. These will
 /// be fixed in a future update:
 ///
@@ -4758,6 +4762,23 @@ fn loadTheme(self: *Config, theme: Theme) !void {
     const file = themefile.file;
     defer file.close(global.io());
 
+    var buf: [2048]u8 = undefined;
+    var file_reader = file.reader(global.io(), &buf);
+    try self.loadThemeReader(&file_reader.interface, path);
+}
+
+/// The theme that's used when the configuration doesn't name one. It's part
+/// of the executable, so that it also works without the resources directory.
+const default_theme = @embedFile("themes/Darkstar");
+
+fn loadDefaultTheme(self: *Config) !void {
+    var reader: std.Io.Reader = .fixed(default_theme);
+    try self.loadThemeReader(&reader, "Darkstar");
+}
+
+/// Load a theme below the configuration that has been read so far. This
+/// replaces the configuration, so all of its memory is freed.
+fn loadThemeReader(self: *Config, reader: *std.Io.Reader, path: []const u8) !void {
     // From this point onwards, we load the theme and do a bit of a dance
     // to achieve two separate goals:
     //
@@ -4777,9 +4798,6 @@ fn loadTheme(self: *Config, theme: Theme) !void {
     errdefer new_config.deinit();
 
     // Load our theme
-    var buf: [2048]u8 = undefined;
-    var file_reader = file.reader(global.io(), &buf);
-    const reader = &file_reader.interface;
     var iter: cli.args.LineIterator = .{ .r = reader, .filepath = path };
     try new_config.loadIter(alloc_gpa, &iter);
 
@@ -4860,7 +4878,7 @@ pub fn finalize(self: *Config) !void {
             // Mark that we use a conditional theme
             self._conditional_set.insert(.theme);
         }
-    }
+    } else try self.loadDefaultTheme();
 
     // Used for a variety of defaults. See the function docs as well the
     // specific variable use sites for more details.
@@ -11077,6 +11095,62 @@ test "theme loading" {
 
     // Not a conditional theme
     try testing.expect(!cfg._conditional_set.contains(.theme));
+}
+
+test "the default theme is below the configuration" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Nothing set
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.finalize();
+        try testing.expect(cfg.theme == null);
+        try testing.expectEqual(Color{ .r = 0x05, .g = 0x18, .b = 0x1d }, cfg.background);
+        try testing.expectEqual(Color{ .r = 0xd4, .g = 0xe5, .b = 0xea }, cfg.foreground);
+        try testing.expectEqual(terminal.color.RGB{ .r = 0xf1, .g = 0x30, .b = 0x2f }, cfg.palette.value[1]);
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expect(!cfg._conditional_set.contains(.theme));
+    }
+
+    // A color of the user's own
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{"--background=#ABCDEF"} };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expectEqual(Color{ .r = 0xAB, .g = 0xCD, .b = 0xEF }, cfg.background);
+        try testing.expectEqual(Color{ .r = 0xd4, .g = 0xe5, .b = 0xea }, cfg.foreground);
+    }
+}
+
+test "the default theme isn't mixed into another theme" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    try td.dir.writeFile(testing.io, .{
+        .sub_path = "theme",
+        .data = @embedFile("testdata/theme_simple"),
+    });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = path_buf[0..try td.dir.realPathFile(testing.io, "theme", &path_buf)];
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    var it: TestIterator = .{ .data = &.{
+        try arena.allocator().print("--theme={s}", .{path}),
+    } };
+    try cfg.loadIter(alloc, &it);
+    try cfg.finalize();
+    try testing.expectEqual(Color{ .r = 0x12, .g = 0x3A, .b = 0xBC }, cfg.background);
+    try testing.expect(cfg.@"cursor-color" == null);
+    try testing.expect(cfg.@"selection-background" == null);
 }
 
 test "theme loading preserves conditional state" {

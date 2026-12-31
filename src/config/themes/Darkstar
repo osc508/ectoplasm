@@ -1,0 +1,23 @@
+# Darkstar, from https://github.com/henrycatalinismith/darkstar
+background = #05181d
+foreground = #d4e5ea
+palette = 0=#728186
+palette = 1=#f1302f
+palette = 2=#758705
+palette = 3=#9f7903
+palette = 4=#0484ce
+palette = 5=#e5348c
+palette = 6=#088e85
+palette = 7=#a9babf
+palette = 8=#87979c
+palette = 9=#ff776b
+palette = 10=#95ab07
+palette = 11=#ca9a01
+palette = 12=#39a8f8
+palette = 13=#ff6ead
+palette = 14=#2ab3a8
+palette = 15=#d4e5ea
+cursor-color = #87979c
+cursor-text = #002b36
+selection-background = #002b36
+selection-foreground = #d4e5ea

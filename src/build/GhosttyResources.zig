@@ -131,6 +131,13 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
             .exclude_extensions = &.{".md"},
         });
         try steps.append(b.allocator, &install_step.step);
+
+        // Ectoplasm's default theme. The executable has a copy of its own, and
+        // this one is for the list of themes and for `theme = Darkstar`.
+        try steps.append(b.allocator, &b.addInstallFile(
+            b.path("src/config/themes/Darkstar"),
+            "share/ghostty/themes/Darkstar",
+        ).step);
     }
 
     // Fish shell completions
