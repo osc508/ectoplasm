@@ -32,6 +32,7 @@ below.
   into it.
 - On macOS, VoiceOver can read a shell in a pane of a program that describes its
   interface, such as a multiplexer, and says what's printed there.
+- On macOS, VoiceOver reads the text of code, notes, logs and timers.
 - On Linux, Orca says the first cell when you move into a table.
 - On Linux, password fields have the role of a password with GTK 4.20 or later,
   so that Orca doesn't say the letters you type there.
