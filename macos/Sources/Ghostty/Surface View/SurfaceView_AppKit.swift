@@ -1165,6 +1165,8 @@ extension Ghostty {
         }
 
         override func keyDown(with event: NSEvent) {
+            semanticTree.keyPressed(event.keyCode)
+
             guard let surface = self.surface else {
                 self.interpretKeyEvents([event])
                 return
