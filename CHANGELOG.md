@@ -4,6 +4,28 @@ What changed in each release of Ectoplasm. The versions are dates. Ectoplasm is
 based on GhostWin, and [GhostWin's own changelog](#ghostwins-changelog) follows
 below.
 
+## v2027.1.1 — 2027-01-01
+
+- On Windows, Narrator reads the text of alerts, logs, timers and notes.
+- On Windows, NVDA says when the field you're in becomes invalid.
+- On Windows, Narrator says that a button opens a menu, list or dialog.
+- On Windows, a program's own actions are buttons that screen readers can find
+  and press, and screen readers can scroll and close what a program describes.
+- On Windows, NVDA says the name of a tab panel when you move into it, and JAWS
+  says the number of a splitter or scroll bar.
+- On Windows, screen readers say the name of the program before what it describes,
+  say when something is busy and can use a voice for the language of a text.
+- On macOS, VoiceOver no longer loses announcements that come at the same time as
+  each other, as a new name or as a checkbox being ticked.
+- On macOS, VoiceOver says the message when the field you're in gets an error.
+- On macOS, VoiceOver can go back to statuses and alerts and read them again, and
+  says the name of figures and tab panels when you move into them.
+- On macOS, VoiceOver says the name and number of splitters and scroll bars.
+- On macOS, VoiceOver no longer reads pieces of lines when a shell in a full pane
+  scrolls.
+- On macOS and Linux, screen readers say "vertical" for a slider or splitter that
+  a program describes that way.
+
 ## v2026.12.31 — 2026-12-31
 
 - The default theme is [Darkstar](https://github.com/henrycatalinismith/darkstar)
