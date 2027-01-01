@@ -23,6 +23,8 @@ below.
 - On macOS, VoiceOver says the name and number of splitters and scroll bars.
 - On macOS, VoiceOver no longer reads pieces of lines when a shell in a full pane
   scrolls.
+- On macOS, VoiceOver reads the whole line you move to with j and k in a text
+  editor that describes its text, such as Helix.
 - On macOS and Linux, screen readers say "vertical" for a slider or splitter that
   a program describes that way.
 
