@@ -269,6 +269,12 @@ pub const SearchOverlay = extern struct {
         }
     }
 
+    /// Have a screen reader say something. It comes from what has the focus,
+    /// because Orca drops it otherwise.
+    pub fn announce(self: *Self, text: [:0]const u8) void {
+        self.private().search_entry.as(gtk.Accessible).announce(text, .high);
+    }
+
     /// Set the currently selected match index.
     pub fn setSearchSelected(self: *Self, selected: ?usize) void {
         const priv = self.private();

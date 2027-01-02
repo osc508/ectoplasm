@@ -2421,8 +2421,15 @@ extension Ghostty {
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
 
                 let selected: UInt? = v.selected >= 0 ? UInt(v.selected) : nil
+                let spoken = v.spoken.map { String(cString: $0) }
                 DispatchQueue.main.async {
                     surfaceView.searchState?.selected = selected
+                    // VoiceOver stays in the search field, and says nothing by itself.
+                    guard let spoken, let window = surfaceView.window else { return }
+                    NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                        .announcement: spoken,
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
                 }
 
             default:

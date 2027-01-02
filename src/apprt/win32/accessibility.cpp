@@ -1423,3 +1423,12 @@ extern "C" void ghostty_accessibility_node_notify(Provider *pane, NodeRef ref, N
         api.raise_notification(element.provider, NotificationKind_Other, processing, text, activity);
     SysFreeString(activity);
 }
+
+// The caller keeps the text.
+extern "C" void ghostty_accessibility_pane_notify(Provider *pane, BSTR text) {
+    if (!api.raise_notification || !ghostty_accessibility_clients_listening()) return;
+    BSTR activity = SysAllocString(L"SearchResult");
+    if (activity)
+        api.raise_notification(pane, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, text, activity);
+    SysFreeString(activity);
+}

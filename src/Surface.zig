@@ -221,6 +221,10 @@ tree_search: ?TreeSearch = null,
 /// search thread, which reads this.
 tree_search_active: std.atomic.Value(bool) = .init(false),
 
+/// The user went to another match, which the search thread hasn't reported
+/// yet. Only then it's read out, and not when the output moves.
+search_speaks: bool = false,
+
 /// Who wants the trees that programs send with OSC 508.
 semantic_tree_wanted: packed struct {
     assistive: bool = false,
@@ -1457,10 +1461,23 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
                 s.cells_selected = v;
                 if (s.results != null) return;
             }
+            var buf: [64]u8 = undefined;
+            const spoken: ?[:0]const u8 = spoken: {
+                if (!self.search_speaks) break :spoken null;
+                const index = v orelse break :spoken null;
+                const s = if (self.tree_search) |*s| s else break :spoken null;
+                self.search_speaks = false;
+                break :spoken std.mem.printSentinel(
+                    &buf,
+                    "{} of {}",
+                    .{ index + 1, s.cells_total orelse break :spoken null },
+                    0,
+                ) catch null;
+            };
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
                 .search_selected,
-                .{ .selected = v },
+                .{ .selected = v, .spoken = spoken },
             );
         },
     }
@@ -1864,6 +1881,7 @@ fn searchCallback_(
 fn startTreeSearch(self: *Surface, needle: []const u8) !void {
     if (self.tree_search) |*s| {
         if (std.mem.eql(u8, s.needle, needle)) return;
+        self.search_speaks = false;
         const new: TreeSearch = try .init(self.alloc, needle);
         // The current match is of something else.
         if (s.results != null) self.sendSelectedMatch(null);
@@ -1879,6 +1897,7 @@ fn startTreeSearch(self: *Surface, needle: []const u8) !void {
 fn endTreeSearch(self: *Surface) void {
     if (self.tree_search) |*s| s.deinit() else return;
     self.tree_search = null;
+    self.search_speaks = false;
     self.tree_search_active.store(false, .release);
     self.semantic_tree_wanted.search = false;
     self.updateSemanticTreeWanted() catch |err| {
@@ -1903,7 +1922,7 @@ fn updateTreeSearch(self: *Surface) void {
     }
     const active = s.results != null;
     const was_active = self.tree_search_active.swap(active, .acq_rel);
-    if (active or was_active) self.showTreeSearch();
+    if (active or was_active) self.showTreeSearch(null);
 }
 
 /// Go to another match in the program's tree or next to it. Returns false if
@@ -1911,26 +1930,31 @@ fn updateTreeSearch(self: *Surface) void {
 fn navigateTreeSearch(self: *Surface, nav: input.Binding.Action.NavigateSearch) !bool {
     const s = if (self.tree_search) |*s| s else return false;
     if (s.results == null) return false;
-    const scroll: [2]?u32 = scroll: {
+    var arena: ArenaAllocator = .init(self.alloc);
+    defer arena.deinit();
+    const scroll: [2]?u32, const spoken: [:0]const u8 = scroll: {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
         const session = &self.io.terminal_stream.handler.semantic_tree.session;
-        break :scroll s.navigate(switch (nav) {
+        const tree = if (session.tree) |*tree| tree else null;
+        const scroll = s.navigate(switch (nav) {
             .next => .next,
             .previous => .previous,
-        }, if (session.tree) |*tree| tree else null);
+        }, tree);
+        break :scroll .{ scroll, try s.spoken(arena.allocator(), tree) };
     };
     // The match is highlighted when the program has scrolled and sent the new
     // bounds. This doesn't move the program's focus.
     for (scroll) |node| {
         _ = try self.semanticTreeAction(node orelse continue, .{ .standard = .scroll_into_view });
     }
-    self.showTreeSearch();
+    self.showTreeSearch(spoken);
     return true;
 }
 
 /// Show the count and which match is the current one, and highlight it.
-fn showTreeSearch(self: *Surface) void {
+/// `spoken` is what to tell a screen reader, if the user went to this match.
+fn showTreeSearch(self: *Surface, spoken: ?[:0]const u8) void {
     const s = if (self.tree_search) |*s| s else return;
     const total = if (s.results) |*v| v.total() else s.cells_total;
     const selected = if (s.results != null) s.selected() else s.cells_selected;
@@ -1942,7 +1966,7 @@ fn showTreeSearch(self: *Surface) void {
     _ = self.rt_app.performAction(
         .{ .surface = self },
         .search_selected,
-        .{ .selected = selected },
+        .{ .selected = selected, .spoken = spoken },
     ) catch |err| log.warn("apprt failed to show the current match err={}", .{err});
 
     var arena: ArenaAllocator = .init(self.alloc);
@@ -5962,6 +5986,18 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .navigate_search => |nav| {
             const s: *Search = if (self.search) |*s| s else return false;
             if (try self.navigateTreeSearch(nav)) return true;
+            if (self.tree_search) |*t| {
+                self.search_speaks = true;
+                // Then the search thread has nothing to report.
+                if (t.cells_total == 0) {
+                    self.search_speaks = false;
+                    _ = try self.rt_app.performAction(
+                        .{ .surface = self },
+                        .search_selected,
+                        .{ .selected = null, .spoken = TreeSearch.nothing_found },
+                    );
+                }
+            }
             _ = s.state.mailbox.push(
                 global.io(),
                 .{ .select = switch (nav) {

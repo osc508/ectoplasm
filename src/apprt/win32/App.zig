@@ -1277,7 +1277,7 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
-                    core_surface.rt_surface.setSearchSelected(value.selected);
+                    core_surface.rt_surface.setSearchSelected(value.selected, value.spoken);
                 },
             }
             return true;

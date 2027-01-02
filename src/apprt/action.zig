@@ -1092,14 +1092,20 @@ pub const SearchTotal = struct {
 pub const SearchSelected = struct {
     selected: ?usize,
 
+    /// What a screen reader should say about it, because the user went to it.
+    /// The focus stays in the search bar, so it says nothing by itself.
+    spoken: ?[:0]const u8 = null,
+
     // Sync with: ghostty_action_search_selected_s
     pub const C = extern struct {
         selected: isize,
+        spoken: ?[*:0]const u8,
     };
 
     pub fn cval(self: SearchSelected) C {
         return .{
             .selected = if (self.selected) |s| @intCast(s) else -1,
+            .spoken = if (self.spoken) |s| s.ptr else null,
         };
     }
 };

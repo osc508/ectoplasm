@@ -394,6 +394,15 @@ fn updateTree(self: *Accessibility, events: *SemanticTree.Events) !?u64 {
     return try self.tree.update(arena, input, events);
 }
 
+/// Have a screen reader say something that isn't from the program, such as
+/// what a search found. It comes from the pane, also while the search field has
+/// the focus, because NVDA drops what comes from an edit control.
+pub fn announce(self: *Accessibility, utf8: []const u8) void {
+    const text = utf8ToBstr(utf8) catch return;
+    defer SysFreeString(text);
+    ghostty_accessibility_pane_notify(self.provider, text);
+}
+
 /// Note text that the user typed (see `accessibility_text.Echo`).
 pub fn typed(self: *Accessibility, utf16: []const u16) void {
     self.info_mutex.lock();
@@ -724,6 +733,7 @@ extern fn ghostty_accessibility_node_raise_string(*Provider, Ref, i32, old: ?BST
 extern fn ghostty_accessibility_node_raise_integer(*Provider, Ref, i32, old: i32, new: i32, boolean: i32) void;
 extern fn ghostty_accessibility_node_raise_number(*Provider, Ref, i32, old: f64, new: f64) void;
 extern fn ghostty_accessibility_node_notify(*Provider, Ref, processing: c_int, text: ?BSTR) void;
+extern fn ghostty_accessibility_pane_notify(*Provider, text: ?BSTR) void;
 extern fn ghostty_accessibility_raise_structure_changed(*Provider) void;
 
 comptime {

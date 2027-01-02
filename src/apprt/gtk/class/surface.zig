@@ -2498,8 +2498,10 @@ pub const Surface = extern struct {
         self.private().search_overlay.setSearchTotal(total);
     }
 
-    pub fn setSearchSelected(self: *Self, selected: ?usize) void {
-        self.private().search_overlay.setSearchSelected(selected);
+    pub fn setSearchSelected(self: *Self, selected: ?usize, spoken: ?[:0]const u8) void {
+        const overlay = self.private().search_overlay;
+        overlay.setSearchSelected(selected);
+        if (spoken) |text| overlay.announce(text);
     }
 
     fn propConfig(

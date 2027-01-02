@@ -1852,10 +1852,12 @@ pub fn setSearchTotal(self: *Surface, total: ?usize) void {
 }
 
 /// Store the selected match index (0-based) from the search_selected
-/// action and refresh the "selected/total" label in the search bar.
-pub fn setSearchSelected(self: *Surface, selected: ?usize) void {
+/// action and refresh the "selected/total" label in the search bar. A screen
+/// reader stays in the search field, so it has to be told what was found.
+pub fn setSearchSelected(self: *Surface, selected: ?usize, spoken: ?[:0]const u8) void {
     self.search_selected = selected;
     self.updateSearchCountLabel();
+    if (spoken) |text| if (self.accessibility.load(.acquire)) |accessibility| accessibility.announce(text);
 }
 
 fn updateSearchCountLabel(self: *Surface) void {

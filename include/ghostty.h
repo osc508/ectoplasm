@@ -970,6 +970,7 @@ typedef struct {
 // apprt.action.SearchSelected
 typedef struct {
   ssize_t selected;
+  const char* GHOSTTY_NULLABLE spoken;
 } ghostty_action_search_selected_s;
 
 // terminal.Scrollbar

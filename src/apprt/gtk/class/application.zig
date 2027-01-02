@@ -3000,7 +3000,7 @@ const Action = struct {
     pub fn searchSelected(target: apprt.Target, value: apprt.action.SearchSelected) void {
         switch (target) {
             .app => {},
-            .surface => |v| v.rt_surface.surface.setSearchSelected(value.selected),
+            .surface => |v| v.rt_surface.surface.setSearchSelected(value.selected, value.spoken),
         }
     }
 

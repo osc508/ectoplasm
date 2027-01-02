@@ -159,6 +159,41 @@ pub fn navigate(self: *TreeSearch, to: enum { next, previous }, tree_: ?*const T
     return .{ before, match.node };
 }
 
+/// What to say when there's no match to go to.
+pub const nothing_found = "No results";
+
+/// What a screen reader should say about the current match: the sentence that
+/// it's in, and its number. The terminal has to be locked.
+pub fn spoken(self: *const TreeSearch, arena: Allocator, tree_: ?*const Tree) Allocator.Error![:0]const u8 {
+    const results = if (self.results) |*v| v else return nothing_found;
+    const index = self.selected() orelse return nothing_found;
+    const text: []const u8 = text: {
+        // What's in the cells elsewhere has no element to take it from.
+        const current = switch (self.current.?) {
+            .tree => |v| v,
+            .cells => break :text self.needle,
+        };
+        const tree = tree_ orelse break :text self.needle;
+        const node = tree.get(current.node) orelse break :text self.needle;
+        break :text try treesearch.sentence(
+            arena,
+            node.value orelse node.label orelse break :text self.needle,
+            self.needle,
+            current.nth,
+        ) orelse self.needle;
+    };
+    return try arena.printSentinel(
+        "{s}{s} {} of {}",
+        .{
+            text,
+            if (std.mem.findScalar(u8, ".!?", text[text.len - 1]) == null) "," else "",
+            index + 1,
+            results.total(),
+        },
+        0,
+    );
+}
+
 /// The number of the current match, counted from the last one as in the
 /// scrollback.
 pub fn selected(self: *const TreeSearch) ?usize {
@@ -333,6 +368,7 @@ test "search the tree and the cells around it" {
     _ = search.navigate(.next, &tree);
     try testing.expectEqual([2]?u32{ null, 3 }, search.navigate(.next, &tree));
     try testing.expectEqual(3, search.selected());
+    try testing.expectEqualStrings("A whale, 4 of 4", try search.spoken(arena.allocator(), &tree));
     try testing.expectEqual(0, (try search.highlight(arena.allocator(), &tree, screen)).len);
 
     // It wraps around, and back.
@@ -362,6 +398,16 @@ test "what comes before a match is scrolled into view first" {
     defer search.deinit();
     try search.update(&tree, t.screens.active);
     try testing.expectEqual([2]?u32{ 2, 3 }, search.navigate(.next, &tree));
+
+    var arena: ArenaAllocator = .init(alloc);
+    defer arena.deinit();
+    try testing.expectEqualStrings("whale, 1 of 1", try search.spoken(arena.allocator(), &tree));
+
+    var missing: TreeSearch = try .init(alloc, "kraken");
+    defer missing.deinit();
+    try missing.update(&tree, t.screens.active);
+    _ = missing.navigate(.next, &tree);
+    try testing.expectEqualStrings("No results", try missing.spoken(arena.allocator(), &tree));
 }
 
 test "highlight a match that the program wrapped" {

@@ -126,6 +126,41 @@ pub fn normalize(alloc: Allocator, text: []const u8) Allocator.Error![]const u8 
     return out.items;
 }
 
+/// The sentence that the `nth` match in a text is in, or only the words around
+/// it if that's long. Returns null if the text has no such match.
+pub fn sentence(
+    arena: Allocator,
+    text_: []const u8,
+    needle_: []const u8,
+    nth: usize,
+) Allocator.Error!?[]const u8 {
+    const text = try normalize(arena, text_);
+    const needle = try normalize(arena, needle_);
+    if (needle.len == 0) return null;
+    var at: usize = 0;
+    for (0..nth) |_| at = needle.len + (std.ascii.findIgnoreCasePos(text, at, needle) orelse return null);
+    const first = std.ascii.findIgnoreCasePos(text, at, needle) orelse return null;
+    const last = first + needle.len;
+
+    const before = 80;
+    const after = 160;
+    var start = first;
+    while (start > 0 and !endsSentence(text, start - 1)) : (start -= 1) {
+        if (first - start >= before and text[start - 1] == ' ') break;
+    }
+    var end = last;
+    while (end < text.len and !endsSentence(text, end - 1)) : (end += 1) {
+        if (end - last >= after and text[end] == ' ') break;
+    }
+    return std.mem.trim(u8, text[start..end], " ");
+}
+
+/// Whether a sentence ends with the byte at `i`.
+fn endsSentence(text: []const u8, i: usize) bool {
+    return std.mem.findScalar(u8, ".!?", text[i]) != null and
+        (i + 1 == text.len or text[i + 1] == ' ');
+}
+
 fn countOf(text: []const u8, needle: []const u8) usize {
     var count: usize = 0;
     var at: usize = 0;
@@ -176,6 +211,31 @@ test "find text that's scrolled out of view" {
 
     try testing.expectEqual(0, (try find(alloc, &tree, "squid")).?.matches.len);
     try testing.expectEqual(null, try find(alloc, &tree, ""));
+}
+
+test "the sentence that a match is in" {
+    var arena: ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const text = "Call me Ishmael. Some years ago, in\nv1.2, I went. A whale! A whale?";
+
+    try testing.expectEqualStrings("Call me Ishmael.", (try sentence(alloc, text, "call me ishmael", 0)).?);
+    try testing.expectEqualStrings("Call me Ishmael.", (try sentence(alloc, text, "ishmael.", 0)).?);
+    try testing.expectEqualStrings("Some years ago, in v1.2, I went.", (try sentence(alloc, text, "in v1", 0)).?);
+    try testing.expectEqualStrings("A whale!", (try sentence(alloc, text, "whale", 0)).?);
+    try testing.expectEqualStrings("A whale?", (try sentence(alloc, text, "whale", 1)).?);
+    try testing.expectEqual(null, try sentence(alloc, text, "whale", 2));
+    try testing.expectEqual(null, try sentence(alloc, text, " ", 0));
+
+    // A long one is cut between words.
+    var long: std.ArrayList(u8) = .empty;
+    for (0..100) |_| try long.appendSlice(alloc, "word ");
+    try long.appendSlice(alloc, "whale");
+    for (0..100) |_| try long.appendSlice(alloc, " word");
+    const cut = (try sentence(alloc, long.items, "whale", 0)).?;
+    try testing.expect(cut.len < 300);
+    try testing.expect(std.mem.startsWith(u8, cut, "word "));
+    try testing.expect(std.mem.endsWith(u8, cut, " word"));
 }
 
 test "find leaves text that's all in view to the cells" {
