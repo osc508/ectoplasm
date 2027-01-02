@@ -928,7 +928,19 @@ public:
         return hr;
     }
 
-    IFACEMETHODIMP ScrollIntoView() override { return act("scroll_into_view"); }
+    // JAWS asks where it is right after this, to put its outline there. So this
+    // waits until the program has scrolled, but not for long if it doesn't.
+    IFACEMETHODIMP ScrollIntoView() override {
+        BOOL away = FALSE;
+        flag(NodeInfo::offscreen, &away);
+        const HRESULT hr = act("scroll_into_view");
+        const ULONGLONG end = GetTickCount64() + 200;
+        while (away && SUCCEEDED(hr) && GetTickCount64() < end) {
+            Sleep(5);
+            flag(NodeInfo::offscreen, &away);
+        }
+        return hr;
+    }
 
     IFACEMETHODIMP SetValue(LPCWSTR value) override {
         return value ? ghostty_accessibility_node_set_value(state, ref, value) : E_INVALIDARG;
