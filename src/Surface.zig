@@ -38,6 +38,7 @@ const App = @import("App.zig");
 const internal_os = @import("os/main.zig");
 const inspectorpkg = @import("inspector/main.zig");
 const SurfaceMouse = @import("surface_mouse.zig");
+const TreeSearch = @import("TreeSearch.zig");
 const ProcessInfo = @import("pty.zig").ProcessInfo;
 
 const log = std.log.scoped(.surface);
@@ -211,6 +212,20 @@ command_timer: ?std.Io.Timestamp = null,
 
 /// Search state
 search: ?Search = null,
+
+/// The part of the search that finds text that a program has scrolled out of
+/// view.
+tree_search: ?TreeSearch = null,
+
+/// Whether `tree_search` says which match is the current one, rather than the
+/// search thread, which reads this.
+tree_search_active: std.atomic.Value(bool) = .init(false),
+
+/// Who wants the trees that programs send with OSC 508.
+semantic_tree_wanted: packed struct {
+    assistive: bool = false,
+    search: bool = false,
+} = .{},
 
 /// Used to rate limit BEL handling.
 last_bell_time: ?std.Io.Timestamp = null,
@@ -1008,6 +1023,9 @@ pub fn deinit(self: *Surface) void {
         break :ok joinBounded(self.io_thr);
     };
 
+    if (self.tree_search) |*s| s.deinit();
+    self.tree_search = null;
+
     if (!renderer_ok or !io_ok or !search_ok) {
         // A wedged thread can still dereference nearly all surface state
         // (renderer impl, xev loop+mailbox, terminal, renderer_state.mutex,
@@ -1379,6 +1397,7 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         },
 
         .semantic_tree_changed => {
+            self.updateTreeSearch();
             _ = self.rt_app.performAction(
                 .{ .surface = self },
                 .semantic_tree_changed,
@@ -1419,7 +1438,13 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             };
         },
 
+        .search_screen_changed => self.updateTreeSearch(),
+
         .search_total => |v| {
+            if (self.tree_search) |*s| {
+                s.cells_total = v;
+                if (s.results != null) return;
+            }
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
                 .search_total,
@@ -1428,6 +1453,10 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         },
 
         .search_selected => |v| {
+            if (self.tree_search) |*s| {
+                s.cells_selected = v;
+                if (s.results != null) return;
+            }
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
                 .search_selected,
@@ -1723,9 +1752,16 @@ fn searchCallback_(
                 return;
             }
             try self.renderer_thread.wakeup.notify();
+
+            if (self.tree_search_active.load(.acquire)) {
+                _ = self.surfaceMailbox().push(.search_screen_changed, .forever);
+            }
         },
 
         .selected_match => |selected_| {
+            // Then the current match isn't this thread's.
+            if (self.tree_search_active.load(.acquire)) return;
+
             if (selected_) |sel| {
                 // Send the selected index to the surface mailbox
                 _ = self.surfaceMailbox().push(
@@ -1737,7 +1773,8 @@ fn searchCallback_(
                 var arena: ArenaAllocator = .init(self.alloc);
                 errdefer arena.deinit();
                 const alloc = arena.allocator();
-                const match = try sel.highlight.clone(alloc);
+                const matches = try alloc.alloc(terminal.highlight.Flattened, 1);
+                matches[0] = try sel.highlight.clone(alloc);
 
                 // Bounded push, same rationale as viewport_matches; on
                 // drop the arena is still ours to free.
@@ -1745,7 +1782,7 @@ fn searchCallback_(
                     global.io(),
                     .{ .search_selected_match = .{
                         .arena = arena,
-                        .match = match,
+                        .matches = matches,
                     } },
                     .{ .ns = mailbox_timeout_ns },
                 ) == 0) {
@@ -1820,6 +1857,123 @@ fn searchCallback_(
         // Unhandled, so far.
         .complete => {},
     }
+}
+
+/// Search what the program has scrolled out of view too. That needs its tree,
+/// which is asked for now and searched when it comes.
+fn startTreeSearch(self: *Surface, needle: []const u8) !void {
+    if (self.tree_search) |*s| {
+        if (std.mem.eql(u8, s.needle, needle)) return;
+        const new: TreeSearch = try .init(self.alloc, needle);
+        // The current match is of something else.
+        if (s.results != null) self.sendSelectedMatch(null);
+        s.deinit();
+        s.* = new;
+    } else self.tree_search = try .init(self.alloc, needle);
+
+    self.semantic_tree_wanted.search = true;
+    try self.updateSemanticTreeWanted();
+    self.updateTreeSearch();
+}
+
+fn endTreeSearch(self: *Surface) void {
+    if (self.tree_search) |*s| s.deinit() else return;
+    self.tree_search = null;
+    self.tree_search_active.store(false, .release);
+    self.semantic_tree_wanted.search = false;
+    self.updateSemanticTreeWanted() catch |err| {
+        log.warn("failed to say that the tree isn't wanted any more err={}", .{err});
+    };
+}
+
+/// Search the program's tree and the screen again, because one of them changed.
+fn updateTreeSearch(self: *Surface) void {
+    const s = if (self.tree_search) |*s| s else return;
+    {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const session = &self.io.terminal_stream.handler.semantic_tree.session;
+        s.update(
+            if (session.tree) |*tree| tree else null,
+            self.io.terminal.screens.active,
+        ) catch |err| {
+            log.warn("failed to search the program's tree err={}", .{err});
+            return;
+        };
+    }
+    const active = s.results != null;
+    const was_active = self.tree_search_active.swap(active, .acq_rel);
+    if (active or was_active) self.showTreeSearch();
+}
+
+/// Go to another match in the program's tree or next to it. Returns false if
+/// the tree has nothing that's out of view, so the cells are enough.
+fn navigateTreeSearch(self: *Surface, nav: input.Binding.Action.NavigateSearch) !bool {
+    const s = if (self.tree_search) |*s| s else return false;
+    if (s.results == null) return false;
+    const scroll: [2]?u32 = scroll: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const session = &self.io.terminal_stream.handler.semantic_tree.session;
+        break :scroll s.navigate(switch (nav) {
+            .next => .next,
+            .previous => .previous,
+        }, if (session.tree) |*tree| tree else null);
+    };
+    // The match is highlighted when the program has scrolled and sent the new
+    // bounds. This doesn't move the program's focus.
+    for (scroll) |node| {
+        _ = try self.semanticTreeAction(node orelse continue, .{ .standard = .scroll_into_view });
+    }
+    self.showTreeSearch();
+    return true;
+}
+
+/// Show the count and which match is the current one, and highlight it.
+fn showTreeSearch(self: *Surface) void {
+    const s = if (self.tree_search) |*s| s else return;
+    const total = if (s.results) |*v| v.total() else s.cells_total;
+    const selected = if (s.results != null) s.selected() else s.cells_selected;
+    _ = self.rt_app.performAction(
+        .{ .surface = self },
+        .search_total,
+        .{ .total = total },
+    ) catch |err| log.warn("apprt failed to show the search total err={}", .{err});
+    _ = self.rt_app.performAction(
+        .{ .surface = self },
+        .search_selected,
+        .{ .selected = selected },
+    ) catch |err| log.warn("apprt failed to show the current match err={}", .{err});
+
+    var arena: ArenaAllocator = .init(self.alloc);
+    const matches: []const terminal.highlight.Flattened = matches: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const session = &self.io.terminal_stream.handler.semantic_tree.session;
+        const tree = if (session.tree) |*v| v else break :matches &.{};
+        break :matches s.highlight(
+            arena.allocator(),
+            tree,
+            self.io.terminal.screens.active,
+        ) catch &.{};
+    };
+    if (matches.len == 0) {
+        arena.deinit();
+        self.sendSelectedMatch(null);
+    } else self.sendSelectedMatch(.{ .arena = arena, .matches = matches });
+}
+
+/// Takes ownership of the match.
+fn sendSelectedMatch(self: *Surface, match: ?rendererpkg.Message.SearchMatches) void {
+    if (self.renderer_thread.mailbox.push(
+        global.io(),
+        .{ .search_selected_match = match },
+        .{ .ns = mailbox_timeout_ns },
+    ) == 0) {
+        log.warn("renderer mailbox full, dropped selected search match", .{});
+        if (match) |v| v.arena.deinit();
+    }
+    self.renderer_thread.wakeup.notify() catch {};
 }
 
 /// Call this when modifiers change. This is safe to call even if modifiers
@@ -5744,6 +5898,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 s.deinit();
                 self.search = null;
             }
+            self.endTreeSearch();
 
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
@@ -5788,6 +5943,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             if (text.len == 0) {
                 s.deinit();
                 self.search = null;
+                self.endTreeSearch();
                 break :search;
             }
 
@@ -5800,10 +5956,12 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 .forever,
             );
             s.state.wakeup.notify() catch {};
+            try self.startTreeSearch(text);
         },
 
         .navigate_search => |nav| {
             const s: *Search = if (self.search) |*s| s else return false;
+            if (try self.navigateTreeSearch(nav)) return true;
             _ = s.state.mailbox.push(
                 global.io(),
                 .{ .select = switch (nav) {
@@ -7365,6 +7523,12 @@ fn presentSurface(self: *Surface) !void {
 /// programs send with OSC 508. Until something does, programs aren't asked
 /// for them.
 pub fn setSemanticTreeWanted(self: *Surface, wanted: bool) !void {
+    self.semantic_tree_wanted.assistive = wanted;
+    try self.updateSemanticTreeWanted();
+}
+
+fn updateSemanticTreeWanted(self: *Surface) !void {
+    const wanted = self.semantic_tree_wanted.assistive or self.semantic_tree_wanted.search;
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     const endpoint = &self.io.terminal_stream.handler.semantic_tree;

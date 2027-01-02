@@ -161,6 +161,10 @@ pub const Message = union(enum) {
     /// Selected search index change
     search_selected: ?usize,
 
+    /// What the search finds on the screen may have changed. Only sent while
+    /// the program's tree is searched as well.
+    search_screen_changed,
+
     /// The program's OSC 508 tree changed, or it has something to
     /// announce.
     semantic_tree_changed,

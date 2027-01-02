@@ -22,6 +22,7 @@ pub const Message = session.Message;
 pub const Node = tree.Node;
 pub const Region = tree.Region;
 pub const Reply = session.Reply;
+pub const search = @import("search.zig");
 pub const Sequence = inband.Sequence;
 pub const Session = session.Session;
 pub const Standard = session.Standard;
