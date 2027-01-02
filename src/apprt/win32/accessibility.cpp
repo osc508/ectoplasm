@@ -61,6 +61,7 @@ struct NodeInfo {
         scroll_up = 1 << 23,
         scroll_down = 1 << 24,
         busy = 1 << 25,
+        offscreen = 1 << 26,
     };
     enum Word : INT32 {
         none, toggle_switch, region, alert, log, timer, note, figure, code,
@@ -829,7 +830,7 @@ public:
             break;
         case UIA_IsOffscreenPropertyId: {
             UiaRect rect;
-            if (SUCCEEDED(get_BoundingRectangle(&rect))) set_bool(result, rect.width <= 0 || rect.height <= 0);
+            if (SUCCEEDED(get_BoundingRectangle(&rect))) set_bool(result, info.is(NodeInfo::offscreen) || rect.width <= 0 || rect.height <= 0);
             break;
         }
         }

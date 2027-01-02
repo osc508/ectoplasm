@@ -964,7 +964,9 @@ pub const Info = extern struct {
         scroll_up: bool = false,
         scroll_down: bool = false,
         busy: bool = false,
-        _: u6 = 0,
+        /// It is scrolled out of view, see `outOfView`.
+        offscreen: bool = false,
+        _: u5 = 0,
     };
 };
 
@@ -1020,6 +1022,7 @@ pub fn info(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, 
             .scroll_up = can(node, accepts, "scroll_up"),
             .scroll_down = can(node, accepts, "scroll_down"),
             .busy = node.busy,
+            .offscreen = try self.outOfView(tmp, ref) != null,
         },
         .word = .of(node, named),
         .orientation = .of(node),
@@ -1367,6 +1370,78 @@ pub fn highlight(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Clo
         return try self.cells(tmp, view.ref(id) orelse return null);
     }
     return null;
+}
+
+/// Where something is that is scrolled out of view, which a program cannot say.
+pub const OutOfView = struct {
+    /// How many parts away from the nearest one in view: less than 0 above it,
+    /// more than 0 below it.
+    first: i64,
+    last: i64,
+    left: i64,
+    right: i64,
+};
+
+/// An element without bounds that the program can scroll to, or that only has
+/// such elements in it, is above or below the view, in the order of the tree.
+/// Null for any other. If it had the place of what is around it, screen readers
+/// that go by what is on the screen would read all of these there.
+pub fn outOfView(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, OutOfMemory }!?OutOfView {
+    if (ref.eql(.speaker) or ref.action != 0) return null;
+    const view, const entry = try self.find(ref);
+    const accepts = view.snapshot.accepts;
+    if (entry.node.bounds != null) return null;
+
+    var inside: std.ArrayList(*const Node) = .empty;
+    defer inside.deinit(tmp);
+    try leaves(tmp, view, ref.id, &inside);
+    for (inside.items) |leaf| if (leaf.bounds != null or !can(leaf, accepts, "scroll_into_view")) return null;
+    if (inside.items.len == 0) return null;
+
+    // The nearest element around it that has something in view.
+    var parts: std.ArrayList(*const Node) = .empty;
+    defer parts.deinit(tmp);
+    var id = entry.parent;
+    while (view.nodes.getPtr(id)) |around| : (id = around.parent) {
+        const area = around.node.bounds orelse continue;
+        parts.clearRetainingCapacity();
+        try leaves(tmp, view, id, &parts);
+        const start = for (parts.items, 0..) |leaf, i| {
+            if (leaf == inside.items[0]) break i;
+        } else return null;
+        const end = start + inside.items.len - 1;
+        const left: i64 = area[0];
+        const right = left + area[2];
+        for (parts.items[end + 1 ..], 1..) |leaf, away| if (leaf.bounds != null) {
+            const last = -@as(i64, @intCast(away));
+            return .{ .first = last - @as(i64, @intCast(end - start)), .last = last, .left = left, .right = right };
+        };
+        var i = start;
+        while (i > 0) {
+            i -= 1;
+            if (parts.items[i].bounds == null) continue;
+            return .{ .first = @intCast(start - i), .last = @intCast(end - i), .left = left, .right = right };
+        }
+    }
+    return null;
+}
+
+/// The elements in this one that have no others in them, in the order of the
+/// tree. Only itself if it has none.
+fn leaves(tmp: Allocator, view: *const View, id: u32, found: *std.ArrayList(*const Node)) Allocator.Error!void {
+    var todo: std.ArrayList(u32) = .empty;
+    defer todo.deinit(tmp);
+    try todo.append(tmp, id);
+    while (todo.pop()) |next| {
+        if (!view.shown(next)) continue;
+        const node = view.get(next).?;
+        if (node.children.len == 0) try found.append(tmp, node);
+        var i = node.children.len;
+        while (i > 0) {
+            i -= 1;
+            try todo.append(tmp, node.children[i]);
+        }
+    }
 }
 
 /// The innermost element at a cell, or null if there is only the pane.
@@ -2627,6 +2702,35 @@ test "semantic tree: where the elements are" {
     try testing.expect((try t.tree.at(alloc, 7, 9)).?.eql(t.ref(3)));
     try testing.expect((try t.tree.at(alloc, 7, 8)).?.eql(t.ref(1)));
     try testing.expectEqual(null, try t.tree.at(alloc, 7, 5));
+}
+
+test "semantic tree: what is scrolled out of view is above or below it" {
+    var t: TestTree = .{};
+    defer t.deinit();
+    try t.expect(
+        \\{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[
+        \\{"id":1,"role":"region","label":"Chat","bounds":[2,1,40,4],"children":[2,5,6,7,8,9]},
+        \\{"id":2,"role":"group","children":[3,4]},
+        \\{"id":3,"role":"text","label":"a","actions":["scroll_into_view"]},
+        \\{"id":4,"role":"text","label":"b","actions":["scroll_into_view"]},
+        \\{"id":5,"role":"text","label":"c","bounds":[2,1,30,1]},
+        \\{"id":6,"role":"text","label":"d","bounds":[2,3,30,9],"actions":["scroll_into_view"]},
+        \\{"id":7,"role":"text","label":"e","actions":["scroll_into_view"]},
+        \\{"id":8,"role":"text","label":"f","actions":["scroll_into_view"]},
+        \\{"id":9,"role":"text","label":"g"}]}
+    , .{}, "structure\n1 focus_changed");
+    const alloc = testing.allocator;
+    const Want = struct { u32, i64, i64 };
+    for ([_]Want{ .{ 2, -2, -1 }, .{ 3, -2, -2 }, .{ 4, -1, -1 }, .{ 7, 1, 1 }, .{ 8, 2, 2 } }) |want| {
+        const id, const first, const last = want;
+        try testing.expectEqual(OutOfView{ .first = first, .last = last, .left = 2, .right = 42 }, (try t.tree.outOfView(alloc, t.ref(id))).?);
+        try testing.expect((try t.tree.info(alloc, t.ref(id))).flags.offscreen);
+    }
+    // What is partly in view has bounds, and the last one cannot be scrolled to.
+    for ([_]u32{ 1, 5, 6, 9 }) |id| {
+        try testing.expectEqual(null, try t.tree.outOfView(alloc, t.ref(id)));
+        try testing.expect(!(try t.tree.info(alloc, t.ref(id))).flags.offscreen);
+    }
 }
 
 test "semantic tree: an element without bounds is shown where the one around it is" {

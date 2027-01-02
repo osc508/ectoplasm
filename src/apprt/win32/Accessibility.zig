@@ -1353,7 +1353,11 @@ fn readNode(
 fn nodeRect(self: *Accessibility, ref: Ref, geometry: Geometry, client: w32.RECT) Error![4]f64 {
     const width: f64 = @floatFromInt(client.right);
     const height: f64 = @floatFromInt(client.bottom);
-    const cells = try self.tree.highlight(alloc, ref) orelse return .{ 0, 0, width, height };
+    const out = try self.tree.outOfView(alloc, ref);
+    const cells: SemanticTree.Cells = if (out) |o|
+        .{ .left = o.left, .top = 0, .right = o.right, .bottom = 0 }
+    else
+        try self.tree.highlight(alloc, ref) orelse return .{ 0, 0, width, height };
     const edge = struct {
         fn f(padding: u32, cell: u32, n: i64, max: f64) f64 {
             const at = @as(f64, @floatFromInt(padding)) + @as(f64, @floatFromInt(cell)) * @as(f64, @floatFromInt(n));
@@ -1361,11 +1365,18 @@ fn nodeRect(self: *Accessibility, ref: Ref, geometry: Geometry, client: w32.RECT
         }
     }.f;
     const left = edge(geometry.left, geometry.cell_width, cells.left, width);
+    const right = edge(geometry.left, geometry.cell_width, cells.right, width);
+    if (out) |o| {
+        // A row for each part, above or below the whole pane.
+        const row: f64 = @floatFromInt(geometry.cell_height);
+        const top = row * @as(f64, @floatFromInt(if (o.first < 0) o.first else o.first - 1)) + if (o.first < 0) 0 else height;
+        return .{ left, top, right - left, row * @as(f64, @floatFromInt(o.last - o.first + 1)) };
+    }
     const top = edge(geometry.top, geometry.cell_height, cells.top, height);
     return .{
         left,
         top,
-        edge(geometry.left, geometry.cell_width, cells.right, width) - left,
+        right - left,
         edge(geometry.top, geometry.cell_height, cells.bottom, height) - top,
     };
 }
