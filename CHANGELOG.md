@@ -4,6 +4,22 @@ What changed in each release of Ectoplasm. The versions are dates. Ectoplasm is
 based on GhostWin, and [GhostWin's own changelog](#ghostwins-changelog) follows
 below.
 
+## v2027.1.2 — 2027-01-02
+
+- Search finds text that a program has scrolled out of view, if the program
+  describes that text with OSC 508. Going to such a result scrolls the program to
+  it. It also finds phrases that the program has wrapped onto two lines.
+- Screen readers say what a search has found when you press Enter, or that there
+  are no results.
+- On Linux and Windows, text that a program describes but has scrolled out of view
+  no longer has a place on the screen for screen readers.
+- On Linux, the program scrolls along when Orca's object navigation reads something
+  that is out of view. This needs GTK 4.22.
+- On Windows, the program scrolls along when Narrator or JAWS's touch cursor reads
+  something that is out of view, and JAWS's touch cursor can get to it.
+- On Linux, Ectoplasm no longer closes when a program says what its scroll bar
+  scrolls, as OpenCode does for a long reply.
+
 ## v2027.1.1 — 2027-01-01
 
 - On Windows, Narrator reads the text of alerts, logs, timers and notes.
