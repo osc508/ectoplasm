@@ -989,7 +989,7 @@ pub fn info(self: *const SemanticTree, tmp: Allocator, ref: Ref) error{ Closed, 
             .enabled = !node.disabled,
             .focused = focused,
             .focusable = !node.disabled and
-                (focused or node.actions.len > 0 or text_field or node.selected != null),
+                (focused or doesSomething(node) or text_field or node.selected != null),
             .password = node.protected,
             .required = node.required,
             .invalid = node.invalid,
@@ -1548,6 +1548,14 @@ fn livenessOf(node: *const Node) osc508.Live {
 fn can(node: *const Node, accepts: osc508.Accepts, action: []const u8) bool {
     if (node.disabled or !node.accepts(action)) return false;
     return if (eql(action, "set_value") or eql(action, "set_selection")) accepts.text else accepts.numeric;
+}
+
+/// Whether it lists an action other than being scrolled to. Text that only is
+/// out of view has nothing to focus, and JAWS's touch cursor passes over text
+/// that is focusable.
+fn doesSomething(node: *const Node) bool {
+    for (node.actions) |action| if (!eql(action, "scroll_into_view")) return true;
+    return false;
 }
 
 /// UI Automation's ToggleState, or null for what cannot be toggled.
@@ -2719,18 +2727,29 @@ test "semantic tree: what is scrolled out of view is above or below it" {
         \\{"id":8,"role":"text","label":"f","actions":["scroll_into_view"]},
         \\{"id":9,"role":"text","label":"g"}]}
     , .{}, "structure\n1 focus_changed");
-    const alloc = testing.allocator;
+    var arena: ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
     const Want = struct { u32, i64, i64 };
     for ([_]Want{ .{ 2, -2, -1 }, .{ 3, -2, -2 }, .{ 4, -1, -1 }, .{ 7, 1, 1 }, .{ 8, 2, 2 } }) |want| {
         const id, const first, const last = want;
         try testing.expectEqual(OutOfView{ .first = first, .last = last, .left = 2, .right = 42 }, (try t.tree.outOfView(alloc, t.ref(id))).?);
-        try testing.expect((try t.tree.info(alloc, t.ref(id))).flags.offscreen);
+        const flags = (try t.tree.info(alloc, t.ref(id))).flags;
+        try testing.expect(flags.offscreen and !flags.focusable);
     }
     // What is partly in view has bounds, and the last one cannot be scrolled to.
     for ([_]u32{ 1, 5, 6, 9 }) |id| {
         try testing.expectEqual(null, try t.tree.outOfView(alloc, t.ref(id)));
         try testing.expect(!(try t.tree.info(alloc, t.ref(id))).flags.offscreen);
     }
+
+    // One of them comes into view.
+    try t.expect(
+        \\{"seq":2,"nodes":[
+        \\{"id":4,"role":"text","label":"b","bounds":[2,1,30,1],"actions":["scroll_into_view"]},
+        \\{"id":5,"role":"text","label":"c","bounds":[2,2,30,1]}]}
+    , .{}, "");
+    try testing.expect(!(try t.tree.info(alloc, t.ref(4))).flags.offscreen);
 }
 
 test "semantic tree: an element without bounds is shown where the one around it is" {
